@@ -385,11 +385,20 @@ public class ClientSendRequestHandler implements ClientRestHandler {
                                 clientResponse);
 
                         // Collect raw buffers so we can reconstruct an entity stream for MessageBodyReader usage
-                        // (e.g. Response.readEntity with a custom reader), since the Netty decoder consumes the data
+                        // (e.g. Response.readEntity with a custom reader), since the Netty decoder consumes the data.
+                        // When the entity is built from the decoded parts, the raw body must not be kept in memory
+                        // as the decoder stores large parts on disk and the body can be larger than what fits in the heap
+                        boolean entityBuiltFromParts = requestContext.isResponseTypeSpecified()
+                                && (Response.Status.Family.familyOf(status) == Response.Status.Family.SUCCESSFUL);
                         List<Buffer> rawBuffers = new ArrayList<>();
-                        clientResponse.handler(buffer -> {
-                            rawBuffers.add(buffer.copy());
-                            multipartDecoder.offer(buffer);
+                        clientResponse.handler(new Handler<>() {
+                            @Override
+                            public void handle(Buffer buffer) {
+                                if (!entityBuiltFromParts) {
+                                    rawBuffers.add(buffer.copy());
+                                }
+                                multipartDecoder.offer(buffer);
+                            }
                         });
 
                         clientResponse.endHandler(new Handler<>() {
@@ -434,41 +443,37 @@ public class ClientSendRequestHandler implements ClientRestHandler {
                             clientResponse.pause();
                             Vertx vertx = Vertx.currentContext().owner();
                             vertx.fileSystem().createTempFile("rest-client", "")
-                                    .onComplete(tempFileCreation -> {
-                                        if (tempFileCreation.failed()) {
-                                            reportFinish(tempFileCreation.cause(), requestContext);
-                                            requestContext.resume(tempFileCreation.cause());
-                                            return;
+                                    .compose(new Function<String, Future<String>>() {
+                                        @Override
+                                        public Future<String> apply(String tmpFilePath) {
+                                            return vertx.fileSystem().open(tmpFilePath,
+                                                    new OpenOptions().setWrite(true))
+                                                    .compose(new Function<AsyncFile, Future<String>>() {
+                                                        @Override
+                                                        public Future<String> apply(AsyncFile tmpAsyncFile) {
+                                                            Future<String> piped = clientResponse.pipeTo(tmpAsyncFile)
+                                                                    .map(tmpFilePath);
+                                                            clientResponse.resume();
+                                                            return piped;
+                                                        }
+                                                    });
                                         }
-                                        String tmpFilePath = tempFileCreation.result();
-                                        vertx.fileSystem().open(tmpFilePath,
-                                                new OpenOptions().setWrite(true))
-                                                .onComplete(asyncFileOpened -> {
-                                                    if (asyncFileOpened.failed()) {
-                                                        reportFinish(asyncFileOpened.cause(), requestContext);
-                                                        requestContext.resume(asyncFileOpened.cause());
-                                                        return;
-                                                    }
-                                                    final AsyncFile tmpAsyncFile = asyncFileOpened.result();
-                                                    clientResponse.pipeTo(tmpAsyncFile)
-                                                            .onComplete(event -> {
-                                                                if (event.failed()) {
-                                                                    reportFinish(event.cause(),
-                                                                            requestContext);
-                                                                    requestContext.resume(event.cause());
-                                                                    return;
-                                                                }
-
-                                                                if (loggingScope != LoggingScope.NONE) {
-                                                                    clientLogger.logRequest(
-                                                                            httpClientRequest, null, false);
-                                                                }
-
-                                                                requestContext.setTmpFilePath(tmpFilePath);
-                                                                requestContext.resume();
-                                                            });
-                                                    clientResponse.resume();
-                                                });
+                                    })
+                                    .onComplete(new Handler<AsyncResult<String>>() {
+                                        @Override
+                                        public void handle(AsyncResult<String> ar) {
+                                            if (ar.succeeded()) {
+                                                if (loggingScope != LoggingScope.NONE) {
+                                                    clientLogger.logRequest(
+                                                            httpClientRequest, null, false);
+                                                }
+                                                requestContext.setTmpFilePath(ar.result());
+                                                requestContext.resume();
+                                            } else {
+                                                reportFinish(ar.cause(), requestContext);
+                                                requestContext.resume(ar.cause());
+                                            }
+                                        }
                                     });
 
                         } else if (requestContext.isInputStreamDownload() ||

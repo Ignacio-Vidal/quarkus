@@ -35,7 +35,7 @@ public class ThreadPoolSetup {
                             launchMode,
                             threadFactoryOpt.orElse(null),
                             contextHandlerOpt.orElse(null));
-                    ctx.onStop(() -> ExecutorRecorder.shutdownExecutor(config, launchMode));
+                    ctx.onStop(ExecutorRecorder::shutdownExecutor);
                     return executor;
                 });
         return new ExecutorBuildItem(reg.getRecorderProxy(ScheduledExecutorService.class));

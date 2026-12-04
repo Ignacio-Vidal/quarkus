@@ -11,6 +11,7 @@ import java.util.Set;
 
 import io.quarkus.deployment.pkg.TreeShakeConfig;
 import io.quarkus.deployment.pkg.builditem.JarTreeShakeBuildItem;
+import io.quarkus.deployment.pkg.builditem.JarTreeShakeRootClassBuildItem;
 import io.quarkus.maven.dependency.ArtifactKey;
 import io.smallrye.classfile.Annotation;
 import io.smallrye.classfile.AnnotationElement;
@@ -28,6 +29,8 @@ final class TreeShakeInputFixture {
 
     private final JarTreeShakeInput input = new JarTreeShakeInput(TreeShakeConfig.TreeShakeMode.CLASSES,
             Runtime.version().feature());
+
+    private final List<JarTreeShakeRootClassBuildItem> rootClasses = new ArrayList<>();
 
     private TreeShakeInputFixture() {
     }
@@ -102,7 +105,26 @@ final class TreeShakeInputFixture {
         return this;
     }
 
+    /**
+     * Registers a provider of a service interface, as if listed in a {@code META-INF/services/} file.
+     */
+    TreeShakeInputFixture serviceProvider(String serviceInterface, String provider) {
+        input.serviceProviders.computeIfAbsent(serviceInterface, k -> new HashSet<>()).add(provider);
+        return this;
+    }
+
+    /**
+     * Adds a root declared by metadata bundled in the dependency identified by the given artifact key,
+     * like a class listed in its {@code META-INF/native-image/.../reflect-config.json}.
+     */
+    TreeShakeInputFixture declaredRoot(String declaringDependency, String className) {
+        rootClasses.add(new JarTreeShakeRootClassBuildItem(className, ArtifactKey.fromString(declaringDependency)));
+        return this;
+    }
+
     JarTreeShakeInput build() {
+        input.addServiceProviderRoots();
+        input.addRootClasses(rootClasses);
         input.allKnownClasses.addAll(input.depBytecode.keySet());
         return input;
     }

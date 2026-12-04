@@ -14,6 +14,7 @@ import io.quarkus.deployment.builditem.GeneratedResourceBuildItem;
 import io.quarkus.deployment.builditem.MainClassBuildItem;
 import io.quarkus.deployment.builditem.NativeImageFeatureBuildItem;
 import io.quarkus.deployment.builditem.TransformedClassesBuildItem;
+import io.quarkus.deployment.builditem.nativeimage.ForceNonWeakReflectiveClassBuildItem;
 import io.quarkus.deployment.builditem.nativeimage.JniRuntimeAccessBuildItem;
 import io.quarkus.deployment.builditem.nativeimage.JniRuntimeAccessFieldBuildItem;
 import io.quarkus.deployment.builditem.nativeimage.JniRuntimeAccessMethodBuildItem;
@@ -95,6 +96,7 @@ public class JarTreeShakeProcessor {
 
         try (JarTreeShakeInput input = JarTreeShakeInput.collect(
                 packageConfig.jar().treeShake().mode(),
+                packageConfig.jar().treeShake().keepClasses().orElse(Set.of()),
                 curateOutcome.getApplicationModel(),
                 generatedClasses,
                 transformedClasses,
@@ -146,6 +148,7 @@ public class JarTreeShakeProcessor {
     @BuildStep
     void collectReflectionRoots(
             List<ReflectiveClassBuildItem> reflectiveClasses,
+            List<ForceNonWeakReflectiveClassBuildItem> forcedNonWeakClasses,
             List<ReflectiveFieldBuildItem> reflectiveFields,
             List<ReflectiveMethodBuildItem> reflectiveMethods,
             List<JniRuntimeAccessBuildItem> jniClasses,
@@ -153,7 +156,7 @@ public class JarTreeShakeProcessor {
             List<JniRuntimeAccessMethodBuildItem> jniMethods,
             List<ServiceProviderBuildItem> serviceProviderItems,
             BuildProducer<JarTreeShakeRootClassBuildItem> roots) {
-        TreeShakeBuildItemRoots.allModes(reflectiveClasses, reflectiveFields, reflectiveMethods,
+        TreeShakeBuildItemRoots.allModes(reflectiveClasses, forcedNonWeakClasses, reflectiveFields, reflectiveMethods,
                 jniClasses, jniFields, jniMethods, serviceProviderItems, roots);
     }
 
@@ -193,7 +196,7 @@ public class JarTreeShakeProcessor {
             BuildProducer<JarTreeShakeRootBytecodeBuildItem> rootBytecode) {
         final boolean nativeTarget = nativeConfig.enabled();
         for (ResolvedDependency dep : curateOutcome.getApplicationModel().getDependencies(DependencyFlags.RUNTIME_CP)) {
-            NativeImageConfigRootCollector.collect(dep.getContentTree(), nativeTarget, roots, rootBytecode);
+            NativeImageConfigRootCollector.collect(dep.getContentTree(), dep.getKey(), nativeTarget, roots, rootBytecode);
         }
     }
 

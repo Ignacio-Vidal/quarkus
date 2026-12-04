@@ -268,15 +268,18 @@ public class TreeShakeIT extends MojoTestBase {
         assertJarContains(libDir, "lib-reflection", "org/acme/libreflection/ReflectionTarget.class");
         assertJarContains(libDir, "lib-reflection", "org/acme/libreflection/ReflectionDep.class");
         assertJarNotContains(libDir, "lib-reflection", "org/acme/libreflection/UnusedReflection.class");
+        // listed in the reflect-config.json of lib-reflection, which is reachable
+        assertJarContains(libDir, "lib-reflection", "org/acme/libreflection/ConfigReflected.class");
 
         // JNI-registered classes (via JniRuntimeAccessBuildItem)
         assertJarContains(libDir, "lib-jni", "org/acme/libjni/JniTarget.class");
         assertJarContains(libDir, "lib-jni", "org/acme/libjni/JniDep.class");
         assertJarNotContains(libDir, "lib-jni", "org/acme/libjni/UnusedJni.class");
 
-        // META-INF/native-image config: reflection config applies in all modes,
+        // META-INF/native-image config: reflection config of a dependency applies only if a class of the dependency
+        // is reachable, which no class of lib-native-config is in a JVM build,
         // Features and initialization settings only when building a native executable
-        assertJarContains(libDir, "lib-native-config", "org/acme/nativeconfig/NativeConfigReflected.class");
+        assertJarNotContains(libDir, "lib-native-config", "org/acme/nativeconfig/NativeConfigReflected.class");
         assertJarNotContains(libDir, "lib-native-config", "org/acme/nativeconfig/NativeConfigFeature.class");
         assertJarNotContains(libDir, "lib-native-config", "org/acme/nativeconfig/NativeConfigRunInit.class");
         assertJarNotContains(libDir, "lib-native-config", "org/acme/nativeconfig/UnusedNativeConfig.class");
@@ -323,6 +326,12 @@ public class TreeShakeIT extends MojoTestBase {
         assertJarContains(libDir, "lib-package-info", "org/acme/pkginfo/PkgAnnotation.class");
         assertJarNotContains(libDir, "lib-package-info", "org/acme/pkginfo/UnusedPkgInfo.class");
 
+        // Classes kept by quarkus.package.jar.tree-shake.keep-classes, with what they reference and their members
+        assertJarContains(libDir, "lib-keep-classes", "org/acme/keep/KeptByConfig.class");
+        assertJarContains(libDir, "lib-keep-classes", "org/acme/keep/KeptByConfigDependency.class");
+        assertJarContains(libDir, "lib-keep-classes", "org/acme/keep/KeptByConfig$Member.class");
+        assertJarNotContains(libDir, "lib-keep-classes", "org/acme/keep/UnusedKeep.class");
+
         // Transformed classes
         // In fast-jar, originals stay in lib JAR (transforms go to transformed-bytecode.jar).
         // In legacy-jar, transformed classes are moved to the runner JAR, so they're not in the lib JAR.
@@ -342,6 +351,8 @@ public class TreeShakeIT extends MojoTestBase {
                 List.of("clean verify"), Map.of());
         assertThat(result.getProcess().waitFor()).isEqualTo(0);
         assertThat(appInvoker.log()).containsIgnoringCase("BUILD SUCCESS");
+        assertThat(appInvoker.log()).contains("Class org.acme.keep.Misspelled configured in"
+                + " quarkus.package.jar.tree-shake.keep-classes was not found");
 
         File fastJarLibDir = new File(appDir, "target/quarkus-app/lib/main");
         assertThat(fastJarLibDir).isDirectory();
@@ -369,6 +380,8 @@ public class TreeShakeIT extends MojoTestBase {
         File nativeLibDir = new File(appDir, "target/native-sources/lib");
         assertThat(nativeLibDir).isDirectory();
 
+        // NativeConfigFeature is listed in native-image.properties, which applies unconditionally when building
+        // a native executable, and reaching it makes lib-native-config reachable, which releases its reflection config
         assertJarContains(nativeLibDir, "lib-native-config", "org/acme/nativeconfig/NativeConfigReflected.class");
         assertJarContains(nativeLibDir, "lib-native-config", "org/acme/nativeconfig/NativeConfigFeature.class");
         assertJarContains(nativeLibDir, "lib-native-config", "org/acme/nativeconfig/NativeConfigRunInit.class");

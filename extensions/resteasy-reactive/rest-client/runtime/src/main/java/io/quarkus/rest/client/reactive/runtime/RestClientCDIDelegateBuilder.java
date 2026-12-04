@@ -203,7 +203,7 @@ public class RestClientCDIDelegateBuilder<T> {
                     }
                     proxyConfig.nonProxyHosts().ifPresent(nonProxyHosts -> {
                         if (!nonProxyHosts.isEmpty()) {
-                            builder.nonProxyHosts(String.join(",", nonProxyHosts));
+                            builder.nonProxyHosts(String.join("|", nonProxyHosts));
                         }
                     });
                     proxyConfig.proxyConnectTimeout().ifPresent(builder::proxyConnectTimeout);
@@ -422,7 +422,7 @@ public class RestClientCDIDelegateBuilder<T> {
     }
 
     private void configureBaseUrl(QuarkusRestClientBuilder builder) {
-        Optional<String> propertyOptional = oneOf(restClientConfig.uriReload(), restClientConfig.urlReload());
+        Optional<String> propertyOptional = oneOf(restClientConfig.uri(), restClientConfig.url());
         if (((baseUriFromAnnotation == null) || baseUriFromAnnotation.isEmpty())
                 && propertyOptional.isEmpty()) {
             if (restClientConfig.domainSocket().isPresent()) {

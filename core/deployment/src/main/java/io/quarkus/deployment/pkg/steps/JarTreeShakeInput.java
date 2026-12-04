@@ -73,6 +73,11 @@ class JarTreeShakeInput implements AutoCloseable {
      * that were never met, until {@link #releaseAnalysisData()} clears it.
      */
     final Map<String, Set<String>> conditionalRoots = new HashMap<>();
+    /**
+     * Map from dependency to the classes declared as roots by metadata it bundles, which become roots once a class of
+     * the dependency is reachable. Consumed by the analysis like {@link #conditionalRoots}.
+     */
+    final Map<ArtifactKey, Set<String>> declaredRoots = new HashMap<>();
     /** Classes listed in {@code META-INF/sisu/javax.inject.Named} files. */
     final Set<String> sisuNamedClasses = new HashSet<>();
     /** Bytecode suppliers for runtime dependency classes, keyed by dot-separated class name. */
@@ -182,7 +187,7 @@ class JarTreeShakeInput implements AutoCloseable {
      * Factory method that assembles all input for the tree-shake analysis.
      * Walks dependency and application JARs, collects bytecode, service provider metadata,
      * and extracts root classes from generated classes, native-image build items,
-     * and string-constant class references.
+     * string-constant class references and the configured classes to keep.
      *
      * <p>
      * The caller must close the returned instance to release the opened dependency trees.
@@ -190,6 +195,7 @@ class JarTreeShakeInput implements AutoCloseable {
      */
     static JarTreeShakeInput collect(
             TreeShakeConfig.TreeShakeMode treeShakeMode,
+            Set<String> keepClasses,
             ApplicationModel appModel,
             List<GeneratedClassBuildItem> generatedClasses,
             TransformedClassesBuildItem transformedClasses,
@@ -215,9 +221,6 @@ class JarTreeShakeInput implements AutoCloseable {
             input.collectAllKnownClasses();
             input.addStringClassReferenceRoots();
 
-            for (JarTreeShakeRootClassBuildItem item : rootClasses) {
-                input.roots.add(item.getClassName());
-            }
             for (JarTreeShakeRootBytecodeBuildItem item : rootBytecode) {
                 final byte[] bytecode = item.getBytecode();
                 input.appBytecode.put(item.getClassName(), () -> bytecode);
@@ -226,10 +229,12 @@ class JarTreeShakeInput implements AutoCloseable {
 
             input.collectConditionalRoots(reflectiveClassConditions);
             input.collectExcludedArtifacts(excludedArtifactItems);
+            input.addRootClasses(rootClasses);
             final Predicate<String> reachabilityAnalyzed = reachabilityAnalyzed(input.depBytecode, input.classToDep,
                     input.excludedArtifacts);
             final Predicate<String> alwaysPresent = alwaysPresent(input.depBytecode, input.appBytecode,
                     input.generatedBytecode);
+            addKeptClassRoots(keepClasses, reachabilityAnalyzed, alwaysPresent, input.roots);
             addConditionalRoots(conditionalRootClasses, reachabilityAnalyzed, alwaysPresent, input.roots,
                     input.conditionalRoots);
             for (JarTreeShakeDeclaredClassesBuildItem item : declaredClasses) {
@@ -393,15 +398,54 @@ class JarTreeShakeInput implements AutoCloseable {
     }
 
     /**
+     * Adds the given root classes to {@link #roots} or, depending on their declaring dependency, to {@link #declaredRoots}.
+     * <p>
+     * A root without a declaring dependency is unconditional. A root with a declaring dependency is declared by
+     * metadata bundled in that dependency, which describes what the code of the dependency does, so it is added to
+     * {@link #declaredRoots}
+     * and becomes a root only once a class of the dependency is reached.
+     * It is an unconditional root instead if the declaring dependency is excluded from tree shaking, since its classes
+     * aren't analyzed and so can't release the root, or if the declaring dependency has no classes, e.g. an artifact bundling
+     * metadata
+     * for other libraries.
+     * <p>
+     * Must be called once the dependency classes and the excluded artifacts are collected.
+     *
+     * @param rootClasses root classes, possibly declared more than once and by different dependencies
+     */
+    void addRootClasses(List<JarTreeShakeRootClassBuildItem> rootClasses) {
+        Set<ArtifactKey> depsWithClasses = null;
+        for (JarTreeShakeRootClassBuildItem item : rootClasses) {
+            final ArtifactKey declaringDependency = item.getDeclaringDependency();
+            if (declaringDependency == null || excludedArtifacts.contains(declaringDependency)) {
+                roots.add(item.getClassName());
+                continue;
+            }
+            if (depsWithClasses == null) {
+                depsWithClasses = new HashSet<>(classToDep.values());
+            }
+            if (depsWithClasses.contains(declaringDependency)) {
+                declaredRoots.computeIfAbsent(declaringDependency, k -> new HashSet<>()).add(item.getClassName());
+            } else {
+                roots.add(item.getClassName());
+            }
+        }
+    }
+
+    /**
      * Add service providers for JDK service interfaces as roots, since JDK code
      * isn't analyzed and its ServiceLoader.load() calls can't be traced.
      * Non-JDK service providers are discovered through ServiceLoader.load() call
      * tracing in reachable dependency/app code.
+     * Providers of service interfaces that aren't on the classpath at all can never be loaded, so they aren't roots.
      */
-    private void addServiceProviderRoots() {
+    void addServiceProviderRoots() {
         for (Map.Entry<String, Set<String>> entry : serviceProviders.entrySet()) {
             String serviceInterface = entry.getKey();
-            if (!classToDep.containsKey(serviceInterface) && !generatedBytecode.containsKey(serviceInterface)) {
+            if (!classToDep.containsKey(serviceInterface)
+                    && !generatedBytecode.containsKey(serviceInterface)
+                    && !appBytecode.containsKey(serviceInterface)
+                    && isPlatformClass(serviceInterface)) {
                 roots.addAll(entry.getValue());
             }
         }
@@ -478,6 +522,37 @@ class JarTreeShakeInput implements AutoCloseable {
             }
         }
         return ClassLoader.getPlatformClassLoader().getResource(name.replace('.', '/') + ".class") != null;
+    }
+
+    /**
+     * Adds the classes configured with {@code quarkus.package.jar.tree-shake.keep-classes} as roots.
+     * A configured class that tree-shaking would never remove isn't added. Instead, it is reported with
+     * a warning, because the entry is either a typo or names a class that doesn't need to be kept,
+     * such as an application class or a class of an excluded artifact.
+     *
+     * @param keepClasses configured class names to keep
+     * @param reachabilityAnalyzed whether the analysis determines the reachability of a class
+     * @param alwaysPresent whether a class whose reachability isn't analyzed is present at runtime
+     * @param roots unconditional roots to add to
+     */
+    static void addKeptClassRoots(
+            Set<String> keepClasses,
+            Predicate<String> reachabilityAnalyzed,
+            Predicate<String> alwaysPresent,
+            Set<String> roots) {
+        for (String className : keepClasses) {
+            if (reachabilityAnalyzed.test(className)) {
+                roots.add(className);
+            } else if (alwaysPresent.test(className)) {
+                log.warnf("Class %s configured in quarkus.package.jar.tree-shake.keep-classes is never removed"
+                        + " by tree-shaking (it is an application, generated or platform class,"
+                        + " or belongs to an excluded artifact)", className);
+            } else {
+                log.warnf("Class %s configured in quarkus.package.jar.tree-shake.keep-classes was not found"
+                        + " among the runtime dependency classes; nested classes must use their binary name,"
+                        + " e.g. com.example.Outer$Inner", className);
+            }
+        }
     }
 
     /**
@@ -708,6 +783,7 @@ class JarTreeShakeInput implements AutoCloseable {
         higherVersionBytecode.clear();
         roots.clear();
         conditionalRoots.clear();
+        declaredRoots.clear();
         excludedArtifacts.clear();
         conditionalDeclaredClasses.clear();
         declaredClassesHolders.clear();
