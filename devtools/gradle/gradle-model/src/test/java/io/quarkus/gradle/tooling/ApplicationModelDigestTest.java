@@ -108,6 +108,21 @@ public class ApplicationModelDigestTest {
     }
 
     @Test
+    public void applicationPathItsModuleDoesNotDeclareChangesTheDigest() {
+        Checkout checkout = checkout("a");
+        Path build = checkout.rootProjectDir.resolve("app/build");
+        ApplicationModel declared = withMainSources(checkout, PathList.of(build.resolve("resources/main")));
+        ApplicationModel withJar = withMainSources(checkout,
+                PathList.of(build.resolve("resources/main"), build.resolve("libs/app-1.0.jar")));
+
+        String digest = ApplicationModelDigest.render(withJar);
+
+        assertThat(digest)
+                .isNotEqualTo(ApplicationModelDigest.render(declared))
+                .contains("/app-artifact/resolved-paths[2]=${artifact:org.acme:app::jar:1.0#2}\n");
+    }
+
+    @Test
     public void pathTheModelDoesNotAttributeIsKeptAsIs() {
         List<Map.Entry<String, String>> locations = List.of(Map.entry("/ci/build", "${module:app}"));
 

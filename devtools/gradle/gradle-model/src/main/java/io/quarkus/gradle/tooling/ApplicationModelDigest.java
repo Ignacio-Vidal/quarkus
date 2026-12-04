@@ -19,7 +19,6 @@ import io.quarkus.bootstrap.BootstrapConstants;
 import io.quarkus.bootstrap.model.ApplicationModel;
 import io.quarkus.bootstrap.model.MappableCollectionFactory;
 import io.quarkus.bootstrap.workspace.ArtifactSources;
-import io.quarkus.bootstrap.workspace.SourceDir;
 import io.quarkus.bootstrap.workspace.WorkspaceModule;
 import io.quarkus.maven.dependency.ResolvedDependency;
 
@@ -85,6 +84,8 @@ public final class ApplicationModelDigest {
         final StringBuilder out = new StringBuilder();
         out.append(HEADER).append('\n');
         final Map<String, Object> map = model.asMap(MappableCollectionFactory.defaultInstance());
+        // the model lists only the declared output directories that exist, which depends on whether the project was
+        // built before
         if (map.get(BootstrapConstants.MAPPABLE_APP_ARTIFACT) instanceof Map<?, ?> appArtifact) {
             @SuppressWarnings("unchecked")
             final Map<String, Object> app = (Map<String, Object>) appArtifact;
@@ -95,24 +96,19 @@ public final class ApplicationModelDigest {
     }
 
     /**
-     * The output directories the module of the application declares for its main sources, or the paths the model
-     * lists when it declares none.
+     * The output directories the module of the application declares for its main sources, followed by any other path
+     * the model lists for it, so that a path the module does not declare still changes the digest.
      */
     private static List<Path> applicationPaths(ResolvedDependency app) {
+        final Set<Path> dirs = new LinkedHashSet<>();
         final WorkspaceModule module = app.getWorkspaceModule();
         final ArtifactSources mainSources = module == null ? null : module.getMainSources();
-        final Set<Path> dirs = new LinkedHashSet<>();
-        if (mainSources == null) {
-            app.getResolvedPaths().forEach(dirs::add);
-            return new ArrayList<>(dirs);
+        if (mainSources != null) {
+            mainSources.getSourceDirs().forEach(src -> dirs.add(src.getOutputDir()));
+            mainSources.getResourceDirs().forEach(src -> dirs.add(src.getOutputDir()));
         }
-        for (SourceDir src : mainSources.getSourceDirs()) {
-            dirs.add(src.getOutputDir());
-        }
-        for (SourceDir src : mainSources.getResourceDirs()) {
-            dirs.add(src.getOutputDir());
-        }
-        return new ArrayList<>(dirs);
+        app.getResolvedPaths().forEach(dirs::add);
+        return List.copyOf(dirs);
     }
 
     private static void collect(ResolvedDependency dep, Iterable<Path> paths, Map<String, String> names) {
