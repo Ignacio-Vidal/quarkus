@@ -124,7 +124,7 @@ public abstract class QuarkusBuildCacheableAppParts extends QuarkusBuildTask {
             copy.from(genDir);
             copy.include("lib/modified-*");
         });
-        deleteWhatTheBuildWroteIntoTheOutputsOfQuarkusBuild();
+        deleteCopiedBuildOutputs();
     }
 
     private void fastJarBuild() {
@@ -152,14 +152,14 @@ public abstract class QuarkusBuildCacheableAppParts extends QuarkusBuildTask {
             sync.from(genDir);
             sync.exclude(outputDirectory + "/lib/**");
         });
-        deleteWhatTheBuildWroteIntoTheOutputsOfQuarkusBuild();
+        deleteCopiedBuildOutputs();
     }
 
     /**
      * Deletes what the Quarkus build wrote into the outputs of quarkusBuild once it is copied, since Gradle does not
      * store a task in the build cache when its outputs hold files another task wrote.
      */
-    private void deleteWhatTheBuildWroteIntoTheOutputsOfQuarkusBuild() {
+    private void deleteCopiedBuildOutputs() {
         // read-only, which Gradle's delete does not remove
         deleteFileIfExists(fastJar().toPath().resolve("app-cds.jsa"));
         File genDir = genBuildDir().toFile();
