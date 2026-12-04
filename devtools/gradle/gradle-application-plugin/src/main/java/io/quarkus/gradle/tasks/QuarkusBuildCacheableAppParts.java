@@ -156,8 +156,8 @@ public abstract class QuarkusBuildCacheableAppParts extends QuarkusBuildTask {
     }
 
     /**
-     * The Quarkus build writes into {@code build/}, where quarkusBuild has its outputs, and Gradle does not store the
-     * result of a task whose outputs hold files another task wrote. So they go once they are copied.
+     * Deletes what the Quarkus build wrote into the outputs of quarkusBuild once it is copied, since Gradle does not
+     * store a task in the build cache when its outputs hold files another task wrote.
      */
     private void deleteWhatTheBuildWroteIntoTheOutputsOfQuarkusBuild() {
         // read-only, which Gradle's delete does not remove
