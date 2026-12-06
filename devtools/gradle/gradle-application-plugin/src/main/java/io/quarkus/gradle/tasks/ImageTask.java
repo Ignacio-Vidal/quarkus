@@ -43,8 +43,7 @@ public abstract class ImageTask extends QuarkusBuildTask {
      * Whether the image is built from the output of {@code quarkusBuild}; otherwise {@code quarkusBuild} builds it.
      */
     public Provider<Boolean> fromBuildOutput() {
-        return getNativeEnabled().zip(getJarEnabled(), (nativeEnabled, jarEnabled) -> !nativeEnabled && jarEnabled)
-                .zip(getJarType(), (jarOnly, jarType) -> jarOnly && jarType.usesFastJarLayout());
+        return getNativeEnabled().zip(getJarEnabled(), (nativeEnabled, jarEnabled) -> !nativeEnabled && jarEnabled);
     }
 
     void buildImage() throws IOException {
