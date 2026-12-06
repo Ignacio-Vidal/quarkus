@@ -34,6 +34,8 @@ import io.quarkus.container.image.deployment.util.NativeBinaryUtil;
 import io.quarkus.container.spi.AvailableContainerImageExtensionBuildItem;
 import io.quarkus.container.spi.ContainerImageBuildRequestBuildItem;
 import io.quarkus.container.spi.ContainerImageBuilderBuildItem;
+import io.quarkus.container.spi.ContainerImageFromOutputRequestBuildItem;
+import io.quarkus.container.spi.ContainerImageFromOutputResultBuildItem;
 import io.quarkus.container.spi.ContainerImageInfoBuildItem;
 import io.quarkus.container.spi.ContainerImageLabelBuildItem;
 import io.quarkus.container.spi.ContainerImagePushRequestBuildItem;
@@ -101,6 +103,18 @@ public class BuildpackProcessor {
         artifactResultProducer.produce(new ArtifactResultBuildItem(null, "jar-container",
                 Collections.singletonMap("container-image", targetImageName)));
         containerImageBuilder.produce(new ContainerImageBuilderBuildItem(BUILDPACK));
+    }
+
+    @BuildStep(onlyIf = { IsNormalNotRemoteDev.class, BuildpackBuild.class }, onlyIfNot = NativeBuild.class)
+    public ContainerImageFromOutputResultBuildItem buildFromOutput(ContainerImageConfig containerImageConfig,
+            BuildpackConfig buildpackConfig,
+            ContainerImageInfoBuildItem containerImage,
+            OutputTargetBuildItem outputTarget,
+            ContainerImageFromOutputRequestBuildItem request) {
+        log.info("Starting (local) container image build for jar using buildpack.");
+        String targetImageName = runBuildpackBuild(buildpackConfig, containerImage, containerImageConfig, true,
+                request.isPush(), outputTarget, false /* isNative */);
+        return new ContainerImageFromOutputResultBuildItem("jar-container", Map.of("container-image", targetImageName));
     }
 
     @BuildStep(onlyIf = { IsNormalNotRemoteDev.class, BuildpackBuild.class, NativeBuild.class })

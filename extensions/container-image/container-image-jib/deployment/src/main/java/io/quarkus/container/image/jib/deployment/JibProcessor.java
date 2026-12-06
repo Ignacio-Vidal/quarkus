@@ -71,6 +71,8 @@ import io.quarkus.container.image.deployment.util.NativeBinaryUtil;
 import io.quarkus.container.spi.AvailableContainerImageExtensionBuildItem;
 import io.quarkus.container.spi.ContainerImageBuildRequestBuildItem;
 import io.quarkus.container.spi.ContainerImageBuilderBuildItem;
+import io.quarkus.container.spi.ContainerImageFromOutputRequestBuildItem;
+import io.quarkus.container.spi.ContainerImageFromOutputResultBuildItem;
 import io.quarkus.container.spi.ContainerImageInfoBuildItem;
 import io.quarkus.container.spi.ContainerImageLabelBuildItem;
 import io.quarkus.container.spi.ContainerImagePushRequestBuildItem;
@@ -178,6 +180,50 @@ public class JibProcessor {
         if (!buildContainerImage && !pushContainerImage) {
             return;
         }
+        artifactResultProducer.produce(buildJarImage(containerImageConfig, jibConfig, packageConfig, containerImage,
+                sourceJar, mainClass, outputTarget, curateOutcome, compiledJavaVersion, pushContainerImage,
+                pushRequest.isPresent(), containerImageLabels, jvmStartupOptimizerArchiveResult));
+        containerImageBuilder.produce(new ContainerImageBuilderBuildItem(JIB));
+    }
+
+    @BuildStep(onlyIf = { IsProduction.class, JibBuild.class }, onlyIfNot = NativeBuild.class)
+    public ContainerImageFromOutputResultBuildItem buildFromOutput(ContainerImageConfig containerImageConfig,
+            ContainerImageJibConfig jibConfig,
+            PackageConfig packageConfig,
+            ContainerImageInfoBuildItem containerImage,
+            OutputTargetBuildItem outputTarget,
+            CurateOutcomeBuildItem curateOutcome,
+            CompiledJavaVersionBuildItem compiledJavaVersion,
+            List<ContainerImageLabelBuildItem> containerImageLabels,
+            ContainerImageFromOutputRequestBuildItem request) {
+        PackageConfig.JarConfig.JarType jarType = packageConfig.jar().type();
+        if (!jarType.usesFastJarLayout()) {
+            throw new IllegalStateException("Building a container image from an earlier build supports the "
+                    + "fast-jar layouts only, not " + jarType);
+        }
+        Path appDir = outputTarget.getOutputDirectory().resolve(FastJarFormat.DEFAULT_FAST_JAR_DIRECTORY_NAME);
+        JarBuildItem sourceJar = new JarBuildItem(appDir.resolve(FastJarFormat.QUARKUS_RUN_JAR), null,
+                appDir.resolve(FastJarFormat.LIB), jarType, null);
+        ArtifactResultBuildItem result = buildJarImage(containerImageConfig, jibConfig, packageConfig, containerImage,
+                sourceJar, null, outputTarget, curateOutcome, compiledJavaVersion, request.isPush(), request.isPush(),
+                containerImageLabels, Optional.empty());
+        return new ContainerImageFromOutputResultBuildItem(result.getType(), result.getMetadata());
+    }
+
+    @SuppressWarnings("deprecation") // legacy JAR
+    private ArtifactResultBuildItem buildJarImage(ContainerImageConfig containerImageConfig,
+            ContainerImageJibConfig jibConfig,
+            PackageConfig packageConfig,
+            ContainerImageInfoBuildItem containerImage,
+            JarBuildItem sourceJar,
+            MainClassBuildItem mainClass,
+            OutputTargetBuildItem outputTarget,
+            CurateOutcomeBuildItem curateOutcome,
+            CompiledJavaVersionBuildItem compiledJavaVersion,
+            boolean pushContainerImage,
+            boolean pushRequested,
+            List<ContainerImageLabelBuildItem> containerImageLabels,
+            Optional<JvmStartupOptimizerArchiveResultBuildItem> jvmStartupOptimizerArchiveResult) {
         validateBuildTar(containerImageConfig, pushContainerImage);
 
         JibContainerBuilder jibContainerBuilder;
@@ -198,16 +244,15 @@ public class JibProcessor {
         handleExtraFiles(outputTarget, jibContainerBuilder);
         log.info("Starting (local) container image build for jar using jib.");
         JibContainer container = containerize(containerImageConfig, jibConfig, containerImage, jibContainerBuilder,
-                outputTarget, pushRequest.isPresent());
+                outputTarget, pushRequested);
         writeOutputFiles(container, jibConfig, outputTarget);
 
-        artifactResultProducer.produce(new ArtifactResultBuildItem(null, "jar-container",
+        return new ArtifactResultBuildItem(null, "jar-container",
                 Map.of("container-image", container.getTargetImage().toString(),
                         "pull-required", Boolean.toString(pushContainerImage),
                         "working-directory", jibConfig.workingDirectory(),
                         ArtifactResultBuildItem.METADATA_OUTPUT_DIRECTORY,
-                        outputTarget.getOutputDirectory().toAbsolutePath().toString())));
-        containerImageBuilder.produce(new ContainerImageBuilderBuildItem(JIB));
+                        outputTarget.getOutputDirectory().toAbsolutePath().toString()));
     }
 
     @BuildStep(onlyIf = { IsProduction.class, JibBuild.class, NativeBuild.class })

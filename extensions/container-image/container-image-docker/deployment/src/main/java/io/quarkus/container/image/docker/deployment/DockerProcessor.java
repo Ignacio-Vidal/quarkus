@@ -15,6 +15,8 @@ import io.quarkus.container.image.docker.common.deployment.CommonProcessor;
 import io.quarkus.container.spi.AvailableContainerImageExtensionBuildItem;
 import io.quarkus.container.spi.ContainerImageBuildRequestBuildItem;
 import io.quarkus.container.spi.ContainerImageBuilderBuildItem;
+import io.quarkus.container.spi.ContainerImageFromOutputRequestBuildItem;
+import io.quarkus.container.spi.ContainerImageFromOutputResultBuildItem;
 import io.quarkus.container.spi.ContainerImageInfoBuildItem;
 import io.quarkus.container.spi.ContainerImagePushRequestBuildItem;
 import io.quarkus.deployment.IsNormalNotRemoteDev;
@@ -69,6 +71,18 @@ public class DockerProcessor extends CommonProcessor<DockerConfig> {
         buildFromJar(dockerConfig, dockerStatusBuildItem, containerImageConfig, out, containerImageInfo,
                 buildRequest, pushRequest, artifactResultProducer, containerImageBuilder, packageConfig,
                 ContainerRuntime.DOCKER, ContainerRuntime.PODMAN);
+    }
+
+    @BuildStep(onlyIf = { IsNormalNotRemoteDev.class, DockerBuild.class }, onlyIfNot = NativeBuild.class)
+    public ContainerImageFromOutputResultBuildItem dockerBuildFromOutput(DockerConfig dockerConfig,
+            DockerStatusBuildItem dockerStatusBuildItem,
+            ContainerImageConfig containerImageConfig,
+            OutputTargetBuildItem out,
+            ContainerImageInfoBuildItem containerImageInfo,
+            ContainerImageFromOutputRequestBuildItem request,
+            PackageConfig packageConfig) {
+        return buildFromOutput(dockerConfig, dockerStatusBuildItem, containerImageConfig, out, containerImageInfo, request,
+                packageConfig, ContainerRuntime.DOCKER, ContainerRuntime.PODMAN);
     }
 
     @BuildStep(onlyIf = { IsNormalNotRemoteDev.class, NativeBuild.class, DockerBuild.class })

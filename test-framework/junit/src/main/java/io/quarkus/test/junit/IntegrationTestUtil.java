@@ -356,6 +356,9 @@ public final class IntegrationTestUtil {
         }
     }
 
+    // written by io.quarkus.container.image.deployment.ContainerImageFromOutputResultHandler
+    static final String CONTAINER_IMAGE_PROPERTIES = "quarkus-container-image.properties";
+
     public static Properties readQuarkusArtifactProperties(ExtensionContext context) {
         Path buildOutputDirectory = determineBuildOutputDirectory(context);
         Path artifactProperties = buildOutputDirectory.resolve("quarkus-artifact.properties");
@@ -381,12 +384,30 @@ public final class IntegrationTestUtil {
         Properties properties = new Properties();
         try (var fis = new FileInputStream(artifactProperties.toFile())) {
             properties.load(fis);
+            addContainerImage(artifactProperties, properties);
             return properties;
         } catch (IOException e) {
             throw new UncheckedIOException(
                     "Unable to read artifact metadata file created that must be created by Quarkus in order to run integration tests.",
                     e);
         }
+    }
+
+    /**
+     * Adds the container image that a later build, such as the {@code imageBuild} Gradle task, built from this output.
+     * An image recorded before the output was built again is ignored, since it holds the earlier application.
+     */
+    static void addContainerImage(Path artifactProperties, Properties properties) throws IOException {
+        Path imageProperties = artifactProperties.resolveSibling(CONTAINER_IMAGE_PROPERTIES);
+        if (!Files.exists(imageProperties)
+                || Files.getLastModifiedTime(imageProperties).compareTo(Files.getLastModifiedTime(artifactProperties)) < 0) {
+            return;
+        }
+        Properties image = new Properties();
+        try (var fis = new FileInputStream(imageProperties.toFile())) {
+            image.load(fis);
+        }
+        properties.putAll(image);
     }
 
     static String getEffectiveArtifactType(TestConfig testConfig, Properties quarkusArtifactProperties) {
