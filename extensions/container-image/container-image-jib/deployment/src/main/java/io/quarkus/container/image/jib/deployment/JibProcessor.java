@@ -33,6 +33,9 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ExecutionException;
 import java.util.function.Predicate;
+import java.util.jar.Attributes;
+import java.util.jar.JarFile;
+import java.util.jar.Manifest;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
@@ -97,6 +100,7 @@ import io.quarkus.deployment.pkg.builditem.NativeImageBuildItem;
 import io.quarkus.deployment.pkg.builditem.OutputTargetBuildItem;
 import io.quarkus.deployment.pkg.builditem.UpxCompressedBuildItem;
 import io.quarkus.deployment.pkg.jar.FastJarFormat;
+import io.quarkus.deployment.pkg.jar.LegacyThinJarFormat;
 import io.quarkus.deployment.pkg.steps.JvmStartupOptimizerArchiveBuildStep;
 import io.quarkus.deployment.pkg.steps.NativeBuild;
 import io.quarkus.deployment.util.ContainerRuntimeUtil;
@@ -207,18 +211,48 @@ public class JibProcessor {
             List<ContainerImageLabelBuildItem> containerImageLabels,
             ContainerImageFromOutputRequestBuildItem request) {
         PackageConfig.JarConfig.JarType jarType = packageConfig.jar().type();
-        if (!jarType.usesFastJarLayout()) {
-            throw new IllegalStateException("Building a container image from an earlier build supports the "
-                    + "fast-jar layouts only, not " + jarType);
+        ArtifactResultBuildItem result;
+        if (jarType.usesFastJarLayout()) {
+            Path appDir = outputTarget.getOutputDirectory().resolve(FastJarFormat.DEFAULT_FAST_JAR_DIRECTORY_NAME);
+            JarBuildItem sourceJar = new JarBuildItem(appDir.resolve(FastJarFormat.QUARKUS_RUN_JAR), null,
+                    appDir.resolve(FastJarFormat.LIB), jarType, null);
+            result = buildJarImage(containerImageConfig, jibConfig, packageConfig, containerImage, sourceJar, null,
+                    outputTarget, curateOutcome, compiledJavaVersion, request.isPush(), request.isPush(),
+                    containerImageLabels, startupArchiveForImage(packageConfig, jibConfig, compiledJavaVersion,
+                            outputTarget, sourceJar));
+        } else {
+            // where the build left the runner jar and, for a legacy jar, its lib directory
+            Path packageDir = outputTarget.getOutputDirectory();
+            Path runnerJar = packageDir.resolve(outputTarget.getBaseName() + packageConfig.computedRunnerSuffix() + ".jar");
+            // a legacy jar has its dependencies in lib, an uber-jar has none
+            Path libDir = jarType == PackageConfig.JarConfig.JarType.UBER_JAR ? null
+                    : packageDir.resolve(LegacyThinJarFormat.LIB);
+            JarBuildItem sourceJar = new JarBuildItem(runnerJar, null, libDir, jarType, null);
+            // Jib runs the class the build wrote as the jar's main class
+            result = buildJarImage(containerImageConfig, jibConfig, packageConfig, containerImage, sourceJar,
+                    new MainClassBuildItem(mainClass(runnerJar)), outputTarget, curateOutcome, compiledJavaVersion,
+                    request.isPush(), request.isPush(), containerImageLabels, Optional.empty());
         }
-        Path appDir = outputTarget.getOutputDirectory().resolve(FastJarFormat.DEFAULT_FAST_JAR_DIRECTORY_NAME);
-        JarBuildItem sourceJar = new JarBuildItem(appDir.resolve(FastJarFormat.QUARKUS_RUN_JAR), null,
-                appDir.resolve(FastJarFormat.LIB), jarType, null);
-        ArtifactResultBuildItem result = buildJarImage(containerImageConfig, jibConfig, packageConfig, containerImage,
-                sourceJar, null, outputTarget, curateOutcome, compiledJavaVersion, request.isPush(), request.isPush(),
-                containerImageLabels, startupArchiveForImage(packageConfig, jibConfig, compiledJavaVersion, outputTarget,
-                        sourceJar));
         return new ContainerImageFromOutputResultBuildItem(result.getType(), result.getMetadata());
+    }
+
+    /**
+     * The {@code Main-Class} of the manifest of {@code jar}.
+     */
+    static String mainClass(Path jar) {
+        if (!Files.exists(jar)) {
+            throw new IllegalStateException(jar + " does not exist; build the application before its container image");
+        }
+        try (JarFile jarFile = new JarFile(jar.toFile())) {
+            Manifest manifest = jarFile.getManifest();
+            String mainClass = manifest == null ? null : manifest.getMainAttributes().getValue(Attributes.Name.MAIN_CLASS);
+            if (mainClass == null) {
+                throw new IllegalStateException(jar + " has no Main-Class in its manifest");
+            }
+            return mainClass;
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
     }
 
     /**

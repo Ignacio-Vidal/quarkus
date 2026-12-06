@@ -22,6 +22,11 @@ dependencies {
     testImplementation 'io.rest-assured:rest-assured'
 }
 
+// cache the uber-jars and native executables quarkusBuild creates, also on CI
+quarkus {
+    cacheLargeArtifacts = true
+}
+
 group = 'org.acme'
 version = '1.0.0-SNAPSHOT'
 

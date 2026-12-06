@@ -70,8 +70,7 @@ public class ContainerImageFromBuildOutputTest extends QuarkusGradleWrapperTestB
         List<String> args = new ArrayList<>(List.of(properties));
         args.add("--build-cache");
         // the archive only works on the platform it was created on, which is the platform of the Docker host
-        args.add("-Dquarkus.jib.platforms=linux/"
-                + (System.getProperty("os.arch").matches("aarch64|arm64") ? "arm64" : "amd64"));
+        args.add("-Dquarkus.jib.platforms=" + hostPlatform());
 
         runGradleWrapper(projectDir, withTasks(args, "clean", "quarkusBuild"));
         BuildResult fromCache = runGradleWrapper(projectDir, withTasks(args, "clean", "imageBuild"));
@@ -86,7 +85,36 @@ public class ContainerImageFromBuildOutputTest extends QuarkusGradleWrapperTestB
                 .map(env -> env.substring("JAVA_TOOL_OPTIONS=".length()))
                 .findFirst().orElseThrow();
         assertThat(toolOptions).contains(archiveFlag);
-        String container = docker("run", "-d", "-e", "JAVA_TOOL_OPTIONS=" + toolOptions + " " + strictFlag, image);
+        assertStarts("-e", "JAVA_TOOL_OPTIONS=" + toolOptions + " " + strictFlag, image);
+    }
+
+    @Test
+    public void jibImageOfUberJarFromCachedOutput() throws Exception {
+        // quarkusBuild builds an uber-jar, and the project caches it with cacheLargeArtifacts
+        jibImageOfJarFromCachedOutput("uber-jar", ":quarkusBuild");
+    }
+
+    @Test
+    public void jibImageOfLegacyJarFromCachedOutput() throws Exception {
+        jibImageOfJarFromCachedOutput("legacy-jar", ":quarkusAppPartsBuild");
+    }
+
+    private void jibImageOfJarFromCachedOutput(String jarType, String buildTask) throws Exception {
+        File projectDir = getProjectDir("container-image-from-build-output-jib");
+        List<String> args = List.of("--build-cache", "-Dquarkus.package.jar.type=" + jarType,
+                "-Dquarkus.package.jar.aot.enabled=false", "-Dquarkus.jib.platforms=" + hostPlatform());
+
+        runGradleWrapper(projectDir, withTasks(args, "clean", "quarkusBuild"));
+        BuildResult fromCache = runGradleWrapper(projectDir, withTasks(args, "clean", "imageBuild"));
+        assertThat(fromCache.getTasks().get(buildTask)).isEqualTo(BuildResult.FROM_CACHE);
+        assertThat(BuildResult.isSuccessful(fromCache.getTasks().get(":imageBuild"))).isTrue();
+        assertStarts(builtImage(projectDir, "jib"));
+    }
+
+    private static void assertStarts(String... runArgs) throws Exception {
+        List<String> command = new ArrayList<>(List.of("run", "-d"));
+        command.addAll(List.of(runArgs));
+        String container = docker(command.toArray(String[]::new));
         try {
             String logs = "";
             for (int i = 0; i < 60 && !logs.contains("started in"); i++) {
@@ -97,6 +125,10 @@ public class ContainerImageFromBuildOutputTest extends QuarkusGradleWrapperTestB
         } finally {
             docker("rm", "-f", container);
         }
+    }
+
+    private static String hostPlatform() {
+        return "linux/" + (System.getProperty("os.arch").matches("aarch64|arm64") ? "arm64" : "amd64");
     }
 
     private static String[] withTasks(List<String> args, String... tasks) {

@@ -901,8 +901,8 @@ The `quarkusAppPartsBuild` and `quarkusDependenciesBuild` tasks do nothing for `
 
 A container image is not a file, so it is never cached. The `imageBuild` and `imagePush` tasks build the image from the
 output of the `quarkusBuild` task instead, without running the Quarkus build again, so a cached or up-to-date
-application is reused by the image build. This applies to the `fast-jar` and `mutable-jar` package types; for other
-package types and native executables, the `quarkusBuild` task builds the image along with the application.
+application is reused by the image build. This applies to every jar package type; for native executables, the
+`quarkusBuild` task builds the image along with the application.
 The Buildpack builder builds the application again from the sources.
 When the build created a startup archive (AppCDS, AOT cache or OpenJ9 shared classes cache), the Jib builder creates
 the archive again with the JVM of the base image, for the platform of the image. An image for several platforms has no

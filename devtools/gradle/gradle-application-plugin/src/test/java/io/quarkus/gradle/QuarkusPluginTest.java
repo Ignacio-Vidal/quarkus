@@ -115,35 +115,34 @@ public class QuarkusPluginTest {
     }
 
     @Test
-    public void shouldBuildFastJarImagesFromTheOutputOfQuarkusBuild() {
-        Project project = ProjectBuilder.builder().build();
-        project.getPluginManager().apply(QuarkusPlugin.ID);
-        project.getPluginManager().apply("java");
+    public void shouldBuildJarImagesFromTheOutputOfQuarkusBuild() {
+        for (PackageConfig.JarConfig.JarType jarType : PackageConfig.JarConfig.JarType.values()) {
+            Project project = ProjectBuilder.builder().build();
+            project.getPluginManager().apply(QuarkusPlugin.ID);
+            project.getPluginManager().apply("java");
 
-        for (String name : List.of(QuarkusPlugin.IMAGE_BUILD_TASK_NAME, QuarkusPlugin.IMAGE_PUSH_TASK_NAME)) {
-            ImageTask image = (ImageTask) project.getTasks().getByName(name);
-            assertThat(taskNames(image.getTaskDependencies().getDependencies(image))).contains(QUARKUS_BUILD_TASK_NAME);
-            assertThat(image.getFinalizedBy().getDependencies(image)).isEmpty();
+            for (String name : List.of(QuarkusPlugin.IMAGE_BUILD_TASK_NAME, QuarkusPlugin.IMAGE_PUSH_TASK_NAME)) {
+                ImageTask image = (ImageTask) project.getTasks().getByName(name);
+                image.getJarType().set(jarType);
+                assertThat(taskNames(image.getTaskDependencies().getDependencies(image))).as("%s", jarType)
+                        .contains(QUARKUS_BUILD_TASK_NAME);
+                assertThat(image.getFinalizedBy().getDependencies(image)).as("%s", jarType).isEmpty();
+            }
         }
     }
 
     @Test
-    public void shouldBuildOtherImagesAlongWithTheApplication() {
+    public void shouldBuildNativeImagesAlongWithTheApplication() {
         Project project = ProjectBuilder.builder().build();
         project.getPluginManager().apply(QuarkusPlugin.ID);
         project.getPluginManager().apply("java");
 
-        ImageTask uberJar = (ImageTask) project.getTasks().getByName(QuarkusPlugin.IMAGE_BUILD_TASK_NAME);
-        uberJar.getJarType().set(PackageConfig.JarConfig.JarType.UBER_JAR);
-        ImageTask nativeImage = (ImageTask) project.getTasks().getByName(QuarkusPlugin.IMAGE_PUSH_TASK_NAME);
-        nativeImage.getNativeEnabled().set(true);
-        nativeImage.getJarEnabled().set(false);
+        ImageTask image = (ImageTask) project.getTasks().getByName(QuarkusPlugin.IMAGE_PUSH_TASK_NAME);
+        image.getNativeEnabled().set(true);
+        image.getJarEnabled().set(false);
 
-        for (ImageTask image : List.of(uberJar, nativeImage)) {
-            assertThat(taskNames(image.getTaskDependencies().getDependencies(image)))
-                    .doesNotContain(QUARKUS_BUILD_TASK_NAME);
-            assertThat(taskNames(image.getFinalizedBy().getDependencies(image))).containsExactly(QUARKUS_BUILD_TASK_NAME);
-        }
+        assertThat(taskNames(image.getTaskDependencies().getDependencies(image))).doesNotContain(QUARKUS_BUILD_TASK_NAME);
+        assertThat(taskNames(image.getFinalizedBy().getDependencies(image))).containsExactly(QUARKUS_BUILD_TASK_NAME);
     }
 
     private static List<String> taskNames(Set<? extends Task> tasks) {
