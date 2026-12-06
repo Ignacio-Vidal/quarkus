@@ -18,6 +18,7 @@ import java.nio.file.DirectoryStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
+import java.nio.file.StandardCopyOption;
 import java.security.DigestException;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -65,6 +66,7 @@ import com.google.cloud.tools.jib.event.events.ProgressEvent;
 import com.google.cloud.tools.jib.event.progress.ProgressEventHandler;
 import com.google.cloud.tools.jib.frontend.CredentialRetrieverFactory;
 
+import io.quarkus.bootstrap.util.IoUtils;
 import io.quarkus.builder.Version;
 import io.quarkus.container.image.deployment.ContainerImageConfig;
 import io.quarkus.container.image.deployment.util.NativeBinaryUtil;
@@ -90,10 +92,12 @@ import io.quarkus.deployment.pkg.builditem.CurateOutcomeBuildItem;
 import io.quarkus.deployment.pkg.builditem.JarBuildItem;
 import io.quarkus.deployment.pkg.builditem.JvmStartupOptimizerArchiveContainerImageBuildItem;
 import io.quarkus.deployment.pkg.builditem.JvmStartupOptimizerArchiveResultBuildItem;
+import io.quarkus.deployment.pkg.builditem.JvmStartupOptimizerArchiveType;
 import io.quarkus.deployment.pkg.builditem.NativeImageBuildItem;
 import io.quarkus.deployment.pkg.builditem.OutputTargetBuildItem;
 import io.quarkus.deployment.pkg.builditem.UpxCompressedBuildItem;
 import io.quarkus.deployment.pkg.jar.FastJarFormat;
+import io.quarkus.deployment.pkg.steps.JvmStartupOptimizerArchiveBuildStep;
 import io.quarkus.deployment.pkg.steps.NativeBuild;
 import io.quarkus.deployment.util.ContainerRuntimeUtil;
 import io.quarkus.fs.util.ZipUtils;
@@ -123,6 +127,12 @@ public class JibProcessor {
             destinationPath) -> Files.isDirectory(sourcePath)
                     ? REMOTE_DEV_FOLDER_PERMISSIONS
                     : REMOTE_DEV_FILE_PERMISSIONS;
+
+    private static final Map<String, JvmStartupOptimizerArchiveType> STARTUP_ARCHIVES = Map.of(
+            "app-cds.jsa", JvmStartupOptimizerArchiveType.AppCDS,
+            "app.aot", JvmStartupOptimizerArchiveType.AOT,
+            "app-scc", JvmStartupOptimizerArchiveType.SCC);
+    private static final String IMAGE_STAGING_DIR = "quarkus-container-image";
 
     private static final OwnershipProvider REMOTE_DEV_OWNERSHIP_PROVIDER = (sourcePath,
             destinationPath) -> DEFAULT_BASE_IMAGE_USER;
@@ -206,8 +216,91 @@ public class JibProcessor {
                 appDir.resolve(FastJarFormat.LIB), jarType, null);
         ArtifactResultBuildItem result = buildJarImage(containerImageConfig, jibConfig, packageConfig, containerImage,
                 sourceJar, null, outputTarget, curateOutcome, compiledJavaVersion, request.isPush(), request.isPush(),
-                containerImageLabels, Optional.empty());
+                containerImageLabels, startupArchiveForImage(packageConfig, jibConfig, compiledJavaVersion, outputTarget,
+                        sourceJar));
         return new ContainerImageFromOutputResultBuildItem(result.getType(), result.getMetadata());
+    }
+
+    /**
+     * The build created the startup archive with its own JVM, which the JVM of the base image cannot use, so it is created
+     * again with that JVM, in a copy of the application that leaves the output of the build as it was.
+     */
+    private Optional<JvmStartupOptimizerArchiveResultBuildItem> startupArchiveForImage(PackageConfig packageConfig,
+            ContainerImageJibConfig jibConfig, CompiledJavaVersionBuildItem compiledJavaVersion,
+            OutputTargetBuildItem outputTarget, JarBuildItem sourceJar) {
+        Path appDir = sourceJar.getPath().getParent();
+        Optional<JvmStartupOptimizerArchiveType> type = archiveType(appDir);
+        if (type.isEmpty()) {
+            return Optional.empty();
+        }
+        Optional<String> platform = archivePlatform(jibConfig.platforms());
+        if (platform.isEmpty()) {
+            log.warnf("An %s archive only works for one platform, so the multi-platform image has none", type.get());
+            return Optional.empty();
+        }
+        Path stagingDir = outputTarget.getOutputDirectory().resolve(IMAGE_STAGING_DIR);
+        Path stagedAppDir = stagingDir.resolve(appDir.getFileName());
+        try {
+            IoUtils.createOrEmptyDir(stagingDir);
+            stageApplication(appDir, stagedAppDir);
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
+        // the same arguments as when the archive is created for an image during the build
+        List<String> additionalJvmArguments = new ArrayList<>(
+                packageConfig.jar().aot().additionalRecordingArgs().orElse(List.of()));
+        additionalJvmArguments.addAll(jibConfig.jvmAdditionalArguments().orElse(List.of()));
+        log.infof("Creating the %s archive with the JVM of the base image for %s", type.get(), platform.get());
+        Path archive = JvmStartupOptimizerArchiveBuildStep.createInContainer(type.get(), stagingDir, stagedAppDir,
+                determineBaseJvmImage(jibConfig, compiledJavaVersion), platform.get(), additionalJvmArguments);
+        if (archive == null) {
+            log.warnf("Unable to create the %s archive with the JVM of the base image; the image has none", type.get());
+            return Optional.empty();
+        }
+        return Optional.of(new JvmStartupOptimizerArchiveResultBuildItem(archive, type.get()));
+    }
+
+    /**
+     * The type of the startup archive the build created in {@code appDir}, if any.
+     */
+    static Optional<JvmStartupOptimizerArchiveType> archiveType(Path appDir) {
+        for (Map.Entry<String, JvmStartupOptimizerArchiveType> archive : STARTUP_ARCHIVES.entrySet()) {
+            if (Files.exists(appDir.resolve(archive.getKey()))) {
+                return Optional.of(archive.getValue());
+            }
+        }
+        return Optional.empty();
+    }
+
+    /**
+     * The platform of the image the archive is created for, empty when the image is for several platforms.
+     */
+    static Optional<String> archivePlatform(Optional<Set<String>> platforms) {
+        if (platforms.isEmpty() || platforms.get().isEmpty()) {
+            // Jib's default
+            return Optional.of("linux/amd64");
+        }
+        return platforms.get().size() == 1 ? Optional.of(platforms.get().iterator().next()) : Optional.empty();
+    }
+
+    /**
+     * Copies the application without its archives, keeping the modification times an archive can be bound to.
+     */
+    static void stageApplication(Path appDir, Path stagedAppDir) throws IOException {
+        try (Stream<Path> files = Files.walk(appDir)) {
+            for (Path file : (Iterable<Path>) files::iterator) {
+                Path relative = appDir.relativize(file);
+                if (relative.getNameCount() > 0 && STARTUP_ARCHIVES.containsKey(relative.getName(0).toString())) {
+                    continue;
+                }
+                Path target = stagedAppDir.resolve(relative.toString());
+                if (Files.isDirectory(file)) {
+                    Files.createDirectories(target);
+                } else {
+                    Files.copy(file, target, StandardCopyOption.COPY_ATTRIBUTES);
+                }
+            }
+        }
     }
 
     @SuppressWarnings("deprecation") // legacy JAR
