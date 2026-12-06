@@ -83,6 +83,19 @@ public class PodmanProcessor extends CommonProcessor<PodmanConfig> {
     }
 
     @BuildStep(onlyIf = { IsNormalNotRemoteDev.class, NativeBuild.class, PodmanBuild.class })
+    public ContainerImageFromOutputResultBuildItem podmanBuildNativeFromOutput(PodmanConfig podmanConfig,
+            PodmanStatusBuildItem podmanStatusBuildItem,
+            ContainerImageConfig containerImageConfig,
+            OutputTargetBuildItem out,
+            ContainerImageInfoBuildItem containerImageInfo,
+            ContainerImageFromOutputRequestBuildItem request,
+            PackageConfig packageConfig) {
+        return buildNativeFromOutput(podmanConfig, podmanStatusBuildItem, containerImageConfig, out, containerImageInfo,
+                request,
+                packageConfig, ContainerRuntime.PODMAN);
+    }
+
+    @BuildStep(onlyIf = { IsNormalNotRemoteDev.class, NativeBuild.class, PodmanBuild.class })
     public void podmanBuildFromNativeImage(PodmanConfig podmanConfig,
             PodmanStatusBuildItem podmanStatusBuildItem,
             ContainerImageConfig containerImageConfig,

@@ -28,12 +28,13 @@ public class BuildResult {
                 .filter(l -> l.startsWith(TASK_RESULT_PREFIX))
                 .map(l -> l.replaceFirst(TASK_RESULT_PREFIX, "").trim())
                 .map(l -> l.split(" "))
+                // with --info, a task that logs gets its header again after its output, with the outcome
                 .collect(Collectors.toMap(p -> p[0], p -> {
                     if (p.length == 2) {
                         return p[1];
                     }
                     return SUCCESS_OUTCOME;
-                }, (v1, v2) -> v1)));
+                }, (first, last) -> last)));
         result.setOutput(String.join("\n", outputLines));
         return result;
     }

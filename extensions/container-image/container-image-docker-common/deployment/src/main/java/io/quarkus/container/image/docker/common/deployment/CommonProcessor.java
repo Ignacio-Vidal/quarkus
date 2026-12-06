@@ -159,6 +159,27 @@ public abstract class CommonProcessor<C extends CommonConfig> {
         return new ContainerImageFromOutputResultBuildItem(result.getType(), result.getMetadata());
     }
 
+    /**
+     * Builds the image of the native executable an earlier production build left in the output directory.
+     */
+    protected ContainerImageFromOutputResultBuildItem buildNativeFromOutput(C config,
+            ContainerRuntimeStatusBuildItem containerRuntimeStatusBuildItem,
+            ContainerImageConfig containerImageConfig,
+            OutputTargetBuildItem out,
+            ContainerImageInfoBuildItem containerImageInfo,
+            ContainerImageFromOutputRequestBuildItem request,
+            PackageConfig packageConfig,
+            ContainerRuntime... containerRuntimes) {
+        List<ArtifactResultBuildItem> results = new ArrayList<>(1);
+        buildFromNativeImage(config, containerRuntimeStatusBuildItem, containerImageConfig, containerImageInfo,
+                Optional.of(new ContainerImageBuildRequestBuildItem()),
+                request.isPush() ? Optional.of(new ContainerImagePushRequestBuildItem()) : Optional.empty(),
+                out, results::add, ignored -> {
+                }, packageConfig, NativeBinaryUtil.nativeImageFromOutput(out, packageConfig), containerRuntimes);
+        ArtifactResultBuildItem result = results.get(0);
+        return new ContainerImageFromOutputResultBuildItem(result.getType(), result.getMetadata());
+    }
+
     private Optional<BuiltContainerInfo> determineBuiltContainerInfo(String executableName, String builtContainerImage) {
         try {
             StringBuffer sb = new StringBuffer();
