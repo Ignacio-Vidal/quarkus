@@ -86,6 +86,19 @@ public class DockerProcessor extends CommonProcessor<DockerConfig> {
     }
 
     @BuildStep(onlyIf = { IsNormalNotRemoteDev.class, NativeBuild.class, DockerBuild.class })
+    public ContainerImageFromOutputResultBuildItem dockerBuildNativeFromOutput(DockerConfig dockerConfig,
+            DockerStatusBuildItem dockerStatusBuildItem,
+            ContainerImageConfig containerImageConfig,
+            OutputTargetBuildItem out,
+            ContainerImageInfoBuildItem containerImageInfo,
+            ContainerImageFromOutputRequestBuildItem request,
+            PackageConfig packageConfig) {
+        return buildNativeFromOutput(dockerConfig, dockerStatusBuildItem, containerImageConfig, out, containerImageInfo,
+                request,
+                packageConfig, ContainerRuntime.DOCKER, ContainerRuntime.PODMAN);
+    }
+
+    @BuildStep(onlyIf = { IsNormalNotRemoteDev.class, NativeBuild.class, DockerBuild.class })
     public void dockerBuildFromNativeImage(DockerConfig dockerConfig,
             DockerStatusBuildItem dockerStatusBuildItem,
             ContainerImageConfig containerImageConfig,

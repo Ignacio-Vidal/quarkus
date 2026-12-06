@@ -399,6 +399,32 @@ public class JibProcessor {
         if (!buildContainerImage && !pushContainerImage) {
             return;
         }
+        artifactResultProducer.produce(buildNativeImage(containerImageConfig, jibConfig, containerImage, nativeImage,
+                outputTarget, pushContainerImage, containerImageLabels));
+        containerImageBuilder.produce(new ContainerImageBuilderBuildItem(JIB));
+    }
+
+    @BuildStep(onlyIf = { IsProduction.class, JibBuild.class, NativeBuild.class })
+    public ContainerImageFromOutputResultBuildItem buildNativeFromOutput(ContainerImageConfig containerImageConfig,
+            ContainerImageJibConfig jibConfig,
+            PackageConfig packageConfig,
+            ContainerImageInfoBuildItem containerImage,
+            OutputTargetBuildItem outputTarget,
+            List<ContainerImageLabelBuildItem> containerImageLabels,
+            ContainerImageFromOutputRequestBuildItem request) {
+        ArtifactResultBuildItem result = buildNativeImage(containerImageConfig, jibConfig, containerImage,
+                NativeBinaryUtil.nativeImageFromOutput(outputTarget, packageConfig), outputTarget, request.isPush(),
+                containerImageLabels);
+        return new ContainerImageFromOutputResultBuildItem(result.getType(), result.getMetadata());
+    }
+
+    private ArtifactResultBuildItem buildNativeImage(ContainerImageConfig containerImageConfig,
+            ContainerImageJibConfig jibConfig,
+            ContainerImageInfoBuildItem containerImage,
+            NativeImageBuildItem nativeImage,
+            OutputTargetBuildItem outputTarget,
+            boolean pushContainerImage,
+            List<ContainerImageLabelBuildItem> containerImageLabels) {
         validateBuildTar(containerImageConfig, pushContainerImage);
 
         if (!NativeBinaryUtil.nativeIsLinuxBinary(nativeImage)) {
@@ -417,10 +443,9 @@ public class JibProcessor {
                 outputTarget, pushContainerImage);
         writeOutputFiles(container, jibConfig, outputTarget);
 
-        artifactResultProducer.produce(new ArtifactResultBuildItem(null, "native-container",
+        return new ArtifactResultBuildItem(null, "native-container",
                 Map.of("container-image", container.getTargetImage().toString(), "pull-required",
-                        "" + pushContainerImage)));
-        containerImageBuilder.produce(new ContainerImageBuilderBuildItem(JIB));
+                        "" + pushContainerImage));
     }
 
     private void validateBuildTar(ContainerImageConfig containerImageConfig, boolean pushRequested) {
