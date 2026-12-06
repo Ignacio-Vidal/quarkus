@@ -12,6 +12,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Set;
 import java.util.jar.JarEntry;
 import java.util.jar.JarOutputStream;
 
@@ -28,7 +29,9 @@ import org.gradle.testkit.runner.GradleRunner;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
+import io.quarkus.deployment.pkg.PackageConfig;
 import io.quarkus.gradle.extension.QuarkusPluginExtension;
+import io.quarkus.gradle.tasks.ImageTask;
 import io.quarkus.gradle.tasks.QuarkusBuild;
 
 public class QuarkusPluginTest {
@@ -112,6 +115,42 @@ public class QuarkusPluginTest {
         Task assemble = tasks.getByName(BasePlugin.ASSEMBLE_TASK_NAME);
         assertThat(getDependantProvidedTaskName(assemble))
                 .contains(QUARKUS_BUILD_TASK_NAME);
+    }
+
+    @Test
+    public void shouldBuildFastJarImagesFromTheOutputOfQuarkusBuild() {
+        Project project = ProjectBuilder.builder().build();
+        project.getPluginManager().apply(QuarkusPlugin.ID);
+        project.getPluginManager().apply("java");
+
+        for (String name : List.of(QuarkusPlugin.IMAGE_BUILD_TASK_NAME, QuarkusPlugin.IMAGE_PUSH_TASK_NAME)) {
+            ImageTask image = (ImageTask) project.getTasks().getByName(name);
+            assertThat(taskNames(image.getTaskDependencies().getDependencies(image))).contains(QUARKUS_BUILD_TASK_NAME);
+            assertThat(image.getFinalizedBy().getDependencies(image)).isEmpty();
+        }
+    }
+
+    @Test
+    public void shouldBuildOtherImagesAlongWithTheApplication() {
+        Project project = ProjectBuilder.builder().build();
+        project.getPluginManager().apply(QuarkusPlugin.ID);
+        project.getPluginManager().apply("java");
+
+        ImageTask uberJar = (ImageTask) project.getTasks().getByName(QuarkusPlugin.IMAGE_BUILD_TASK_NAME);
+        uberJar.getJarType().set(PackageConfig.JarConfig.JarType.UBER_JAR);
+        ImageTask nativeImage = (ImageTask) project.getTasks().getByName(QuarkusPlugin.IMAGE_PUSH_TASK_NAME);
+        nativeImage.getNativeEnabled().set(true);
+        nativeImage.getJarEnabled().set(false);
+
+        for (ImageTask image : List.of(uberJar, nativeImage)) {
+            assertThat(taskNames(image.getTaskDependencies().getDependencies(image)))
+                    .doesNotContain(QUARKUS_BUILD_TASK_NAME);
+            assertThat(taskNames(image.getFinalizedBy().getDependencies(image))).containsExactly(QUARKUS_BUILD_TASK_NAME);
+        }
+    }
+
+    private static List<String> taskNames(Set<? extends Task> tasks) {
+        return tasks.stream().map(Task::getName).toList();
     }
 
     @Test

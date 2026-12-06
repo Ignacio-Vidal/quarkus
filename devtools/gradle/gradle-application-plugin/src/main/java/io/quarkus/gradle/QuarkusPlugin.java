@@ -9,6 +9,7 @@ import java.io.File;
 import java.nio.file.Path;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
@@ -55,6 +56,7 @@ import io.quarkus.gradle.tasks.Deploy;
 import io.quarkus.gradle.tasks.ImageBuild;
 import io.quarkus.gradle.tasks.ImageCheckRequirementsTask;
 import io.quarkus.gradle.tasks.ImagePush;
+import io.quarkus.gradle.tasks.ImageTask;
 import io.quarkus.gradle.tasks.QuarkusAddExtension;
 import io.quarkus.gradle.tasks.QuarkusApplicationModelTask;
 import io.quarkus.gradle.tasks.QuarkusBuild;
@@ -343,7 +345,7 @@ public class QuarkusPlugin implements Plugin<Project> {
             configureQuarkusBuildTask(project, task, quarkusBuildAppModelTask,
                     normalClasspath.getDeploymentConfiguration(), serviceProvider, customFs, quarkusExt);
             task.getBuilderName().set(quarkusRequiredExtension.flatMap(ImageCheckRequirementsTask::getOutputFile));
-            task.finalizedBy(quarkusBuild);
+            wireImageTask(task, quarkusBuild);
         });
 
         TaskProvider<ImagePush> imagePushTask = tasks.register(IMAGE_PUSH_TASK_NAME, ImagePush.class, task -> {
@@ -351,7 +353,7 @@ public class QuarkusPlugin implements Plugin<Project> {
             configureQuarkusBuildTask(project, task, quarkusBuildAppModelTask,
                     normalClasspath.getDeploymentConfiguration(), serviceProvider, customFs, quarkusExt);
             task.getBuilderName().set(quarkusRequiredExtension.flatMap(ImageCheckRequirementsTask::getOutputFile));
-            task.finalizedBy(quarkusBuild);
+            wireImageTask(task, quarkusBuild);
         });
 
         TaskProvider<Deploy> deployTask = tasks.register(DEPLOY_TASK_NAME, Deploy.class, task -> {
@@ -697,6 +699,16 @@ public class QuarkusPlugin implements Plugin<Project> {
         task.getApplicationModel().set(project.getLayout().getBuildDirectory().file(quarkusModelFile));
         task.getApplicationModelDigest().set(project.getLayout().getBuildDirectory()
                 .file(quarkusModelFile.substring(0, quarkusModelFile.lastIndexOf('.')) + ".digest"));
+    }
+
+    /**
+     * A fast-jar image is built from the output of the build, which can come from the build cache; the build of other
+     * packages builds the image along with the application.
+     */
+    private static void wireImageTask(ImageTask task, TaskProvider<QuarkusBuild> quarkusBuild) {
+        Provider<Boolean> fromBuildOutput = task.fromBuildOutput();
+        task.dependsOn(fromBuildOutput.map(fromOutput -> fromOutput ? List.of(quarkusBuild) : List.of()));
+        task.finalizedBy(fromBuildOutput.map(fromOutput -> fromOutput ? List.of() : List.of(quarkusBuild)));
     }
 
     private static void configureQuarkusBuildTask(Project project, QuarkusBuildTask task,
