@@ -234,7 +234,7 @@ public abstract class QuarkusBuild extends QuarkusBuildTask {
     }
 
     /**
-     * Whether the build creates an AppCDS archive, as {@code auto} does unless the JVM supports a newer kind.
+     * Whether the build creates an AppCDS archive, as {@code auto} does for bytecode targeting Java 24 or older.
      */
     @Internal
     public abstract Property<Boolean> getAppCdsEnabled();
