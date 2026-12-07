@@ -46,7 +46,7 @@ public class ContainerImageFromOutputResultHandler implements BiConsumer<Object,
     /**
      * Writes the image metadata the way {@code quarkus-artifact.properties} holds it.
      */
-    static void write(Path outputDirectory, String type, Map<String, String> metadata) {
+    public static void write(Path outputDirectory, String type, Map<String, String> metadata) {
         Properties properties = new Properties();
         properties.put("type", type);
         for (Map.Entry<String, String> entry : metadata.entrySet()) {
