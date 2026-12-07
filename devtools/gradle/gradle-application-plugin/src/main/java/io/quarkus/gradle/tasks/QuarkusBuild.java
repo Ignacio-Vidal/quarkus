@@ -1,5 +1,7 @@
 package io.quarkus.gradle.tasks;
 
+import static io.quarkus.gradle.util.CustomFileSystemOperations.deleteFileIfExists;
+
 import java.io.File;
 import java.io.IOException;
 import java.io.UncheckedIOException;
@@ -17,6 +19,7 @@ import org.gradle.api.Action;
 import org.gradle.api.GradleException;
 import org.gradle.api.file.ConfigurableFileCollection;
 import org.gradle.api.provider.ListProperty;
+import org.gradle.api.provider.Property;
 import org.gradle.api.tasks.CacheableTask;
 import org.gradle.api.tasks.InputFiles;
 import org.gradle.api.tasks.Internal;
@@ -147,6 +150,7 @@ public abstract class QuarkusBuild extends QuarkusBuildTask {
                 case UBER_JAR, LEGACY_JAR -> {
                     outputs.put("runner-jar", runnerJar());
                     outputs.put("artifact-properties", artifactProperties());
+                    outputs.put("app-cds", gradleBuildDir().resolve(APP_CDS).toFile());
                 }
                 case FAST_JAR, MUTABLE_JAR, AOT_JAR -> outputs.put("artifact-properties", artifactProperties());
             }
@@ -173,6 +177,8 @@ public abstract class QuarkusBuild extends QuarkusBuildTask {
         // This 'cleanup' removes all result artifacts (runners, fast-jar-directory), depending on the configured
         // Quarkus package type.
         getLogger().info("Removing output files and directories (provide a clean state).");
+        // an AppCDS archive is read-only, which Gradle's delete doesn't handle
+        deleteFileIfExists(gradleBuildDir().resolve(APP_CDS));
         getFileSystemOperations().delete(delete -> delete.delete(getBuildOutputFiles().values()));
 
         if (nativeEnabled()) {
@@ -221,8 +227,17 @@ public abstract class QuarkusBuild extends QuarkusBuildTask {
      * Whether the application has an AppCDS archive, which a restore of this task's outputs from the build cache breaks.
      */
     public boolean hasAppCdsArchive() {
-        return Files.isRegularFile(appBuildDir().resolve(JAR_TIMESTAMPS));
+        // this task creates the archive of an uber-jar, so it is decided by the configuration, before the task runs
+        boolean uberJarArchive = !nativeEnabled() && jarEnabled() && jarType() == PackageConfig.JarConfig.JarType.UBER_JAR
+                && getAppCdsEnabled().get();
+        return uberJarArchive || Files.isRegularFile(appBuildDir().resolve(JAR_TIMESTAMPS));
     }
+
+    /**
+     * Whether the build creates an AppCDS archive, as {@code auto} does unless the JVM supports a newer kind.
+     */
+    @Internal
+    public abstract Property<Boolean> getAppCdsEnabled();
 
     private void assembleLegacyJar() {
         getLogger().info("Finalizing Quarkus build for {} JAR type", jarType());
@@ -268,6 +283,7 @@ public abstract class QuarkusBuild extends QuarkusBuildTask {
         }
 
         copyRunnersAndArtifactProperties(appBuildDir);
+        restoreJarTimestamps(appBuildDir.resolve(JAR_TIMESTAMPS), buildDir);
     }
 
     private void assembleFullBuild() {
@@ -345,6 +361,7 @@ public abstract class QuarkusBuild extends QuarkusBuildTask {
                             .include(QUARKUS_ARTIFACT_PROPERTIES,
                                     nativeRunnerFileName(),
                                     runnerJarFileName(),
+                                    APP_CDS,
                                     "jib-image*",
                                     NATIVE_SOURCES,
                                     nativeImageSourceJarDirName() + "/**");
