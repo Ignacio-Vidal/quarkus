@@ -43,6 +43,8 @@ import org.gradle.api.tasks.compile.JavaCompile;
 import org.gradle.api.tasks.testing.Test;
 import org.gradle.tooling.provider.model.ToolingModelBuilderRegistry;
 
+import io.quarkus.deployment.pkg.PackageConfig;
+import io.quarkus.deployment.pkg.PackageConfig.JarConfig.AotConfig.AotType;
 import io.quarkus.gradle.actions.BeforeTestAction;
 import io.quarkus.gradle.dependency.ApplicationDeploymentClasspathBuilder;
 import io.quarkus.gradle.extension.QuarkusPluginExtension;
@@ -302,6 +304,9 @@ public class QuarkusPlugin implements Plugin<Project> {
                     normalClasspath.getDeploymentConfiguration(), serviceProvider, customFs, quarkusExt);
             build.dependsOn(quarkusBuildDependencies, quarkusBuildCacheableAppParts);
             build.getApplicationParts().from(quarkusBuildCacheableAppParts, quarkusBuildDependencies);
+            PackageConfig.JarConfig.AotConfig aot = quarkusExt.packageConfig().jar().aot();
+            build.getAppCdsEnabled().set(aot.enabled() && aot.type()
+                    .map(type -> type == AotType.AppCDS || type == AotType.AUTO).orElse(true));
             // it gives the jars back the modification times their AppCDS archive was created with
             build.getOutputs().doNotCacheIf("An AppCDS archive depends on the modification times of the jars",
                     t -> ((QuarkusBuild) t).hasAppCdsArchive());

@@ -130,6 +130,11 @@ public abstract class QuarkusBuildCacheableAppParts extends QuarkusBuildTask {
             copy.from(genDir);
             copy.include("lib/modified-*");
         });
+
+        if (Files.isRegularFile(appDir.resolve(APP_CDS))) {
+            // from the augmentation output, as most of lib/ is not in this task's: its jars keep the times of their source
+            recordJarTimestamps(genDir, appDir.resolve(JAR_TIMESTAMPS));
+        }
         deleteCopiedBuildOutputs();
     }
 
