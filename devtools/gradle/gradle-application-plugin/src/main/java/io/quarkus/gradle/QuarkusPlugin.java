@@ -7,6 +7,8 @@ import static io.quarkus.gradle.tooling.dependency.DependencyDataCollector.decla
 
 import java.io.File;
 import java.nio.file.Path;
+import java.util.ArrayDeque;
+import java.util.Deque;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
@@ -27,6 +29,9 @@ import org.gradle.api.artifacts.Configuration;
 import org.gradle.api.artifacts.ConfigurationContainer;
 import org.gradle.api.artifacts.ExternalModuleDependency;
 import org.gradle.api.artifacts.ProjectDependency;
+import org.gradle.api.artifacts.result.DependencyResult;
+import org.gradle.api.artifacts.result.ResolvedComponentResult;
+import org.gradle.api.artifacts.result.ResolvedDependencyResult;
 import org.gradle.api.file.FileCollection;
 import org.gradle.api.java.archives.Attributes;
 import org.gradle.api.plugins.BasePlugin;
@@ -359,7 +364,15 @@ public class QuarkusPlugin implements Plugin<Project> {
         TaskProvider<Deploy> deployTask = tasks.register(DEPLOY_TASK_NAME, Deploy.class, task -> {
             configureQuarkusBuildTask(project, task, quarkusBuildAppModelTask,
                     normalClasspath.getDeploymentConfiguration(), serviceProvider, customFs, quarkusExt);
-            task.finalizedBy(quarkusBuild);
+            Provider<ResolvedComponentResult> runtimeRoot = project.getConfigurations()
+                    .getByName(JavaPlugin.RUNTIME_CLASSPATH_CONFIGURATION_NAME).getIncoming().getResolutionResult()
+                    .getRootComponent();
+            task.getDependsOnOpenshift().set(runtimeRoot.map(root -> dependsOn(root, "quarkus-openshift")));
+            task.getDependsOnKubernetes().set(runtimeRoot.map(root -> dependsOn(root, "quarkus-kubernetes")));
+            // a provider without a producer, as Gradle doesn't evaluate the value of one with a producer it knows
+            Provider<Boolean> fromBuildOutput = project.provider(() -> task.fromBuildOutput().get());
+            task.dependsOn(fromBuildOutput.map(fromOutput -> fromOutput ? List.of(quarkusBuild) : List.of()));
+            task.finalizedBy(fromBuildOutput.map(fromOutput -> fromOutput ? List.of() : List.of(quarkusBuild)));
         });
 
         TaskProvider<BuildAotEnhancedImage> buildAotEnhancedImageTask = tasks.register(BUILD_AOT_ENHANCED_IMAGE_TASK_NAME,
@@ -702,9 +715,28 @@ public class QuarkusPlugin implements Plugin<Project> {
     }
 
     /**
-     * A fast-jar image is built from the output of the build, which can come from the build cache; the build of other
-     * packages builds the image along with the application.
+     * Whether the application depends on the given artifact, directly or not.
      */
+    private static boolean dependsOn(ResolvedComponentResult root, String artifactId) {
+        Set<ResolvedComponentResult> seen = new HashSet<>();
+        Deque<ResolvedComponentResult> next = new ArrayDeque<>(List.of(root));
+        while (!next.isEmpty()) {
+            ResolvedComponentResult component = next.pop();
+            if (!seen.add(component)) {
+                continue;
+            }
+            if (component.getModuleVersion() != null && artifactId.equals(component.getModuleVersion().getName())) {
+                return true;
+            }
+            for (DependencyResult dependency : component.getDependencies()) {
+                if (dependency instanceof ResolvedDependencyResult resolved) {
+                    next.push(resolved.getSelected());
+                }
+            }
+        }
+        return false;
+    }
+
     private static void wireImageTask(ImageTask task, TaskProvider<QuarkusBuild> quarkusBuild) {
         Provider<Boolean> fromBuildOutput = task.fromBuildOutput();
         task.dependsOn(fromBuildOutput.map(fromOutput -> fromOutput ? List.of(quarkusBuild) : List.of()));

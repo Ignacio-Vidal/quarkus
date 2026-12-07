@@ -19,7 +19,7 @@ public class AbstractImageMojo extends BuildMojo {
 
     // in the container image extension, which this plugin does not depend on
     private static final String FROM_OUTPUT_PACKAGE = "io.quarkus.container.image.deployment.";
-    private static final String FROM_OUTPUT_RESULT = "io.quarkus.container.spi.ContainerImageFromOutputResultBuildItem";
+    static final String FROM_OUTPUT_RESULT = "io.quarkus.container.spi.ContainerImageFromOutputResultBuildItem";
 
     @Parameter(property = "quarkus.container-image.builder")
     String builderName;

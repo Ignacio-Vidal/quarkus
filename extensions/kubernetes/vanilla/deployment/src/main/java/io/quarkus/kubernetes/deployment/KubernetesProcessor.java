@@ -185,11 +185,8 @@ class KubernetesProcessor {
 
                 //The targetDirectory should be the custom if provided, oterwise the 'default' output directory.
                 //I this case 'default' means that one that we used until now (up until we introduced the ability to override).
-                Path targetDirectory = customOutputDir
-                        .map(CustomKubernetesOutputDirBuildItem::getOutputDir)
-                        .map(d -> d.isAbsolute() ? d : project.getRoot().resolve(d))
-                        .orElseGet(() -> getEffectiveOutputDirectory(kubernetesConfig, project.getRoot(),
-                                outputTarget.getOutputDirectory()));
+                Path targetDirectory = manifestDirectory(project.getRoot(), kubernetesConfig, outputTarget,
+                        customOutputDir);
 
                 outputDirectoryBuildItemBuildProducer.produce(new KubernetesOutputDirectoryBuildItem(targetDirectory));
 
@@ -263,7 +260,7 @@ class KubernetesProcessor {
      * exceptions since we need to support adding generated resources into the JAR file (see
      * https://github.com/quarkusio/quarkus/pull/20113).
      */
-    private Path getRunner(OutputTargetBuildItem outputTarget,
+    static Path getRunner(OutputTargetBuildItem outputTarget,
             PackageConfig packageConfig) {
         PackageConfig.JarConfig.JarType jarType = packageConfig.jar().type();
         return switch (jarType) {
@@ -285,7 +282,19 @@ class KubernetesProcessor {
      * @param projectOutputDirectory The project output target.
      * @return the effective output directory.
      */
-    private Path getEffectiveOutputDirectory(KubernetesConfig config, Path projectLocation, Path projectOutputDirectory) {
+    private static Path getEffectiveOutputDirectory(KubernetesConfig config, Path projectLocation,
+            Path projectOutputDirectory) {
         return config.outputDirectory().map(projectLocation::resolve).orElse(projectOutputDirectory.resolve(KUBERNETES));
+    }
+
+    /**
+     * The directory the manifests are written to: a custom one if an extension provides it, else the configured or default one.
+     */
+    static Path manifestDirectory(Path projectRoot, KubernetesConfig config, OutputTargetBuildItem outputTarget,
+            Optional<CustomKubernetesOutputDirBuildItem> customOutputDir) {
+        return customOutputDir
+                .map(CustomKubernetesOutputDirBuildItem::getOutputDir)
+                .map(d -> d.isAbsolute() ? d : projectRoot.resolve(d))
+                .orElseGet(() -> getEffectiveOutputDirectory(config, projectRoot, outputTarget.getOutputDirectory()));
     }
 }
