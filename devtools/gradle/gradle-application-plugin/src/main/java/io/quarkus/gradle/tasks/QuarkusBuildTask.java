@@ -109,6 +109,24 @@ public abstract class QuarkusBuildTask extends QuarkusTaskWithExtensionView {
     @Input
     public abstract Property<Boolean> getNativeEnabled();
 
+    /**
+     * The {@code nativeArgs} of {@code quarkusBuild}, which only a native build uses.
+     */
+    @Input
+    public Provider<Map<String, String>> getNativeArgs() {
+        return getNativeEnabled().zip(getExtensionView().getNativeArgs(),
+                (nativeEnabled, nativeArgs) -> nativeEnabled ? nativeArgs : Map.of());
+    }
+
+    /**
+     * The properties forced on the build: the {@code nativeArgs}, and those an image task forces.
+     */
+    Map<String, String> forcedProperties() {
+        Map<String, String> forced = new HashMap<>(getExtensionView().getNativeArgs().get());
+        forced.putAll(getAdditionalForcedProperties().get().getProperties());
+        return forced;
+    }
+
     @Input
     public abstract Property<Boolean> getNativeSourcesOnly();
 
@@ -310,7 +328,7 @@ public abstract class QuarkusBuildTask extends QuarkusTaskWithExtensionView {
 
         ApplicationModel appModel = resolveAppModelForBuild();
         Map<String, String> quarkusProperties = effectiveProvider()
-                .buildEffectiveConfiguration(appModel, getAdditionalForcedProperties().get().getProperties())
+                .buildEffectiveConfiguration(appModel, forcedProperties())
                 .getQuarkusValues();
 
         if (nativeEnabled()) {

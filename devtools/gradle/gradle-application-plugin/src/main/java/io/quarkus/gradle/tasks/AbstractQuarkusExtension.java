@@ -40,6 +40,7 @@ public abstract class AbstractQuarkusExtension {
     protected final File projectDir;
     protected final Property<String> finalName;
     private final MapProperty<String, String> forcedPropertiesProperty;
+    private final MapProperty<String, String> nativeArgs;
     protected final MapProperty<String, String> quarkusBuildProperties;
     protected final ListProperty<String> cachingRelevantProperties;
     private final ListProperty<String> ignoredEntries;
@@ -54,6 +55,7 @@ public abstract class AbstractQuarkusExtension {
         this.finalName = project.getObjects().property(String.class);
         this.finalName.convention(project.provider(() -> String.format("%s-%s", project.getName(), project.getVersion())));
         this.forcedPropertiesProperty = project.getObjects().mapProperty(String.class, String.class);
+        this.nativeArgs = project.getObjects().mapProperty(String.class, String.class);
         this.quarkusBuildProperties = project.getObjects().mapProperty(String.class, String.class);
         this.cachingRelevantProperties = project.getObjects().listProperty(String.class)
                 .value(List.of("quarkus[.].*", "platform[.]quarkus[.].*"));
@@ -114,6 +116,13 @@ public abstract class AbstractQuarkusExtension {
 
     protected MapProperty<String, String> forcedPropertiesProperty() {
         return forcedPropertiesProperty;
+    }
+
+    /**
+     * The {@code quarkus.native.*} properties set with {@code quarkusBuild.nativeArgs}.
+     */
+    protected MapProperty<String, String> nativeArgsProperty() {
+        return nativeArgs;
     }
 
     protected ListProperty<String> ignoredEntriesProperty() {
