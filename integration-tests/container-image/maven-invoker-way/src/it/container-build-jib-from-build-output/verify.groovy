@@ -12,7 +12,9 @@ assert buildLog.contains("Building the container image from the application buil
 
 String image = "${System.getProperty("user.name")}/container-build-jib-from-build-output:0.1-SNAPSHOT"
 assert execWithSystemLogging("docker", "images", image)
-assert new File(basedir, "target/quarkus-container-image.properties").text.contains(image)
+Properties recorded = new Properties()
+new File(basedir, "target/quarkus-container-image.properties").withInputStream { recorded.load(it) }
+assert recorded.getProperty("metadata.container-image") == image
 
 String containerName = "container-build-jib-from-build-output-" + ThreadLocalRandom.current().nextInt(10000)
 int hostPort = 12346
