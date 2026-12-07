@@ -175,7 +175,8 @@ public class JvmStartupOptimizerArchiveBuildStep {
         log.infof("Launching %s creation process.", archiveType);
         boolean isFastJar = packageConfig.jar().type().usesFastJarLayout();
         if (archiveType == JvmStartupOptimizerArchiveType.AppCDS) {
-            archivePath = createAppCDSFromExit(jarResult, outputTarget.getOutputDirectory(), javaBinPath, containerImage, platform,
+            archivePath = createAppCDSFromExit(jarResult, outputTarget.getOutputDirectory(), javaBinPath, containerImage,
+                    platform,
                     isFastJar);
         } else if (archiveType == JvmStartupOptimizerArchiveType.AOT
                 || archiveType == JvmStartupOptimizerArchiveType.SCC) {
