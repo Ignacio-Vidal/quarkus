@@ -2,8 +2,10 @@ package io.quarkus.gradle.tasks;
 
 import java.io.File;
 import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.attribute.FileTime;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -195,6 +197,33 @@ public abstract class QuarkusBuild extends QuarkusBuildTask {
         }
     }
 
+    /**
+     * Gives the jars the modification times they had when the build created the AppCDS archive.
+     */
+    private static void restoreJarTimestamps(Path timestampsFile, Path appDir) {
+        if (!Files.isRegularFile(timestampsFile)) {
+            return;
+        }
+        try {
+            for (String line : Files.readAllLines(timestampsFile)) {
+                int separator = line.lastIndexOf('=');
+                Path jar = appDir.resolve(line.substring(0, separator));
+                if (Files.isRegularFile(jar)) {
+                    Files.setLastModifiedTime(jar, FileTime.fromMillis(Long.parseLong(line.substring(separator + 1))));
+                }
+            }
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
+    }
+
+    /**
+     * Whether the application has an AppCDS archive, which a restore of this task's outputs from the build cache breaks.
+     */
+    public boolean hasAppCdsArchive() {
+        return Files.isRegularFile(appBuildDir().resolve(JAR_TIMESTAMPS));
+    }
+
     private void assembleLegacyJar() {
         getLogger().info("Finalizing Quarkus build for {} JAR type", jarType());
 
@@ -292,6 +321,7 @@ public abstract class QuarkusBuild extends QuarkusBuildTask {
             sync.into(appTargetDir);
             sync.from(appBuildDir, depBuildDir);
         });
+        restoreJarTimestamps(appBuildBaseDir.resolve(JAR_TIMESTAMPS), appTargetDir.toPath());
 
         copyRunnersAndArtifactProperties(appBuildBaseDir);
     }

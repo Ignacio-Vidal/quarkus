@@ -56,6 +56,9 @@ public abstract class QuarkusBuildTask extends QuarkusTaskWithExtensionView {
     private static final String QUARKUS_BUILD_DEP_DIR = QUARKUS_BUILD_DIR + "/dep";
     static final String QUARKUS_ARTIFACT_PROPERTIES = "quarkus-artifact.properties";
     static final String NATIVE_SOURCES = "native-sources";
+    // the modification times of the application's jars, which a restore from the build cache changes and AppCDS is bound to
+    static final String JAR_TIMESTAMPS = "jar-timestamps.properties";
+    static final String APP_CDS = "app-cds.jsa";
 
     @Internal
     public abstract Property<ForcedPropertieBuildService> getAdditionalForcedProperties();
