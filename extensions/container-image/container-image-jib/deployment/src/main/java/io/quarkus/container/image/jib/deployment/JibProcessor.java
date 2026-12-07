@@ -157,7 +157,7 @@ public class JibProcessor {
 
         producer.produce(
                 new JvmStartupOptimizerArchiveContainerImageBuildItem(determineBaseJvmImage(jibConfig, compiledJavaVersion),
-                        jibConfig.jvmAdditionalArguments()));
+                        jibConfig.jvmAdditionalArguments(), archivePlatform(jibConfig.platforms())));
     }
 
     private String determineBaseJvmImage(ContainerImageJibConfig jibConfig, CompiledJavaVersionBuildItem compiledJavaVersion) {
