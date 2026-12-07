@@ -51,6 +51,19 @@ public class ContainerImageFromBuildOutputTest extends QuarkusGradleWrapperTestB
     }
 
     @Test
+    public void imageOfNativeSourcesFailsAlsoWhenTheBuildIsUpToDate() throws Exception {
+        File projectDir = getProjectDir("container-image-from-build-output-docker");
+        List<String> nativeSources = List.of("-Dquarkus.native.enabled=true", "-Dquarkus.native.sources-only=true",
+                "-Dquarkus.package.jar.enabled=false");
+
+        runGradleWrapper(projectDir, withTasks(nativeSources, "clean", "quarkusBuild"));
+        // an image of native sources fails when the build runs, so it also fails when the build would not run
+        BuildResult upToDate = runGradleWrapper(true, projectDir, withTasks(nativeSources, "imageBuild"));
+        assertThat(upToDate.getOutput()).contains("incompatible with the 'native-sources' package type");
+        assertThat(upToDate.getTasks()).doesNotContainKey(":quarkusBuild");
+    }
+
+    @Test
     public void jibImageWithAppCdsArchiveOfTheBaseImageJvm() throws Exception {
         // -Xshare:on makes the JVM fail when it cannot use the archive
         jibImageWithArchiveOfTheBaseImageJvm("AppCDS", "-XX:SharedArchiveFile=", "-Xshare:on");

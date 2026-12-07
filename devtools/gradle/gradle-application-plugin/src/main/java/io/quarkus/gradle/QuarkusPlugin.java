@@ -369,10 +369,9 @@ public class QuarkusPlugin implements Plugin<Project> {
                     .getRootComponent();
             task.getDependsOnOpenshift().set(runtimeRoot.map(root -> dependsOn(root, "quarkus-openshift")));
             task.getDependsOnKubernetes().set(runtimeRoot.map(root -> dependsOn(root, "quarkus-kubernetes")));
-            // a provider without a producer, as Gradle doesn't evaluate the value of one with a producer it knows
-            Provider<Boolean> fromBuildOutput = project.provider(() -> task.fromBuildOutput().get());
-            task.dependsOn(fromBuildOutput.map(fromOutput -> fromOutput ? List.of(quarkusBuild) : List.of()));
-            task.finalizedBy(fromBuildOutput.map(fromOutput -> fromOutput ? List.of() : List.of(quarkusBuild)));
+            // providers without a producer, as Gradle doesn't evaluate the value of one with a producer it knows
+            task.dependsOn(project.provider(() -> task.fromBuildOutput().get() ? List.of(quarkusBuild) : List.of()));
+            task.finalizedBy(project.provider(() -> task.finalizedByQuarkusBuild().get() ? List.of(quarkusBuild) : List.of()));
         });
 
         TaskProvider<BuildAotEnhancedImage> buildAotEnhancedImageTask = tasks.register(BUILD_AOT_ENHANCED_IMAGE_TASK_NAME,
@@ -738,9 +737,8 @@ public class QuarkusPlugin implements Plugin<Project> {
     }
 
     private static void wireImageTask(ImageTask task, TaskProvider<QuarkusBuild> quarkusBuild) {
-        Provider<Boolean> fromBuildOutput = task.fromBuildOutput();
-        task.dependsOn(fromBuildOutput.map(fromOutput -> fromOutput ? List.of(quarkusBuild) : List.of()));
-        task.finalizedBy(fromBuildOutput.map(fromOutput -> fromOutput ? List.of() : List.of(quarkusBuild)));
+        // without an output to build the image from, the task fails without building the application
+        task.dependsOn(task.fromBuildOutput().map(fromOutput -> fromOutput ? List.of(quarkusBuild) : List.of()));
     }
 
     private static void configureQuarkusBuildTask(Project project, QuarkusBuildTask task,
