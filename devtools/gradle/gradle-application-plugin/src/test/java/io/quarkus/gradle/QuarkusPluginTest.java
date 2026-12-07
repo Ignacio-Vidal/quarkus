@@ -146,7 +146,7 @@ public class QuarkusPluginTest {
     }
 
     @Test
-    public void shouldLeaveNativeSourcesToQuarkusBuild() {
+    public void shouldNotBuildNativeSourcesForAnImage() {
         Project project = ProjectBuilder.builder().build();
         project.getPluginManager().apply(QuarkusPlugin.ID);
         project.getPluginManager().apply("java");
@@ -157,7 +157,7 @@ public class QuarkusPluginTest {
         image.getJarEnabled().set(false);
 
         assertThat(taskNames(image.getTaskDependencies().getDependencies(image))).doesNotContain(QUARKUS_BUILD_TASK_NAME);
-        assertThat(taskNames(image.getFinalizedBy().getDependencies(image))).containsExactly(QUARKUS_BUILD_TASK_NAME);
+        assertThat(image.getFinalizedBy().getDependencies(image)).isEmpty();
     }
 
     private static List<String> taskNames(Set<? extends Task> tasks) {
