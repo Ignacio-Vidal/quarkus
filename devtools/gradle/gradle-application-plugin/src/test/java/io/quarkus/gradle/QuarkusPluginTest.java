@@ -21,11 +21,15 @@ import org.gradle.api.plugins.BasePlugin;
 import org.gradle.api.plugins.JavaPlugin;
 import org.gradle.api.provider.Provider;
 import org.gradle.api.tasks.TaskContainer;
+import org.gradle.api.tasks.compile.JavaCompile;
 import org.gradle.testfixtures.ProjectBuilder;
 import org.gradle.testkit.runner.BuildResult;
 import org.gradle.testkit.runner.GradleRunner;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+
+import io.quarkus.gradle.extension.QuarkusPluginExtension;
+import io.quarkus.gradle.tasks.QuarkusBuild;
 
 public class QuarkusPluginTest {
 
@@ -334,5 +338,29 @@ public class QuarkusPluginTest {
                 jar.closeEntry();
             }
         }
+    }
+
+    @Test
+    public void shouldCountAutoAsAppCdsOnlyForBytecodeOlderThanJava25() {
+        // auto creates a Leyden AOT cache for Java 25 bytecode, which a restore from the build cache doesn't break
+        assertThat(appCdsEnabled(null, 21)).isTrue();
+        assertThat(appCdsEnabled(null, 25)).isFalse();
+        assertThat(appCdsEnabled("auto", 25)).isFalse();
+        assertThat(appCdsEnabled("AppCDS", 25)).isTrue();
+        assertThat(appCdsEnabled("AOT", 21)).isFalse();
+    }
+
+    private static boolean appCdsEnabled(String type, int release) {
+        Project project = ProjectBuilder.builder().build();
+        project.getPluginManager().apply(QuarkusPlugin.ID);
+        project.getPluginManager().apply("java");
+        QuarkusPluginExtension quarkus = project.getExtensions().getByType(QuarkusPluginExtension.class);
+        quarkus.set("package.jar.aot.enabled", "true");
+        if (type != null) {
+            quarkus.set("package.jar.aot.type", type);
+        }
+        project.getTasks().named(JavaPlugin.COMPILE_JAVA_TASK_NAME, JavaCompile.class).get().getOptions().getRelease()
+                .set(release);
+        return ((QuarkusBuild) project.getTasks().getByName(QUARKUS_BUILD_TASK_NAME)).getAppCdsEnabled().get();
     }
 }

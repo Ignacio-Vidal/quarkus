@@ -30,6 +30,7 @@ import org.gradle.api.file.FileCollection;
 import org.gradle.api.java.archives.Attributes;
 import org.gradle.api.plugins.BasePlugin;
 import org.gradle.api.plugins.JavaPlugin;
+import org.gradle.api.plugins.JavaPluginExtension;
 import org.gradle.api.provider.Property;
 import org.gradle.api.provider.Provider;
 import org.gradle.api.specs.Spec;
@@ -305,8 +306,15 @@ public class QuarkusPlugin implements Plugin<Project> {
             build.dependsOn(quarkusBuildDependencies, quarkusBuildCacheableAppParts);
             build.getApplicationParts().from(quarkusBuildCacheableAppParts, quarkusBuildDependencies);
             PackageConfig.JarConfig.AotConfig aot = quarkusExt.packageConfig().jar().aot();
-            build.getAppCdsEnabled().set(aot.enabled() && aot.type()
-                    .map(type -> type == AotType.AppCDS || type == AotType.AUTO).orElse(true));
+            boolean aotEnabled = aot.enabled();
+            AotType aotType = aot.type().orElse(AotType.AUTO);
+            // auto creates an AOT cache, which survives a restore, for bytecode targeting Java 25 or newer, else AppCDS
+            JavaPluginExtension java = project.getExtensions().getByType(JavaPluginExtension.class);
+            Provider<Integer> javaTarget = tasks.named(JavaPlugin.COMPILE_JAVA_TASK_NAME, JavaCompile.class)
+                    .flatMap(compile -> compile.getOptions().getRelease())
+                    .orElse(project.provider(() -> Integer.parseInt(java.getTargetCompatibility().getMajorVersion())));
+            build.getAppCdsEnabled().set(javaTarget.map(target -> aotEnabled
+                    && (aotType == AotType.AppCDS || aotType == AotType.AUTO && target < 25)));
             // it gives the jars back the modification times their AppCDS archive was created with
             build.getOutputs().doNotCacheIf("An AppCDS archive depends on the modification times of the jars",
                     t -> ((QuarkusBuild) t).hasAppCdsArchive());
