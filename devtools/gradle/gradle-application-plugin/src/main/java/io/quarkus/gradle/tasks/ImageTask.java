@@ -6,7 +6,6 @@ import static io.quarkus.gradle.tasks.ImageCheckRequirementsTask.QUARKUS_CONTAIN
 
 import java.io.IOException;
 import java.nio.file.Files;
-import java.util.HashMap;
 import java.util.Map;
 
 import org.gradle.api.file.RegularFileProperty;
@@ -61,7 +60,7 @@ public abstract class ImageTask extends QuarkusBuildTask {
             }
             return;
         }
-        Map<String, String> forced = new HashMap<>(getAdditionalForcedProperties().get().getProperties());
+        Map<String, String> forced = forcedProperties();
         forced.put(QUARKUS_CONTAINER_IMAGE_BUILDER, Files.readString(getBuilderName().get().getAsFile().toPath()));
 
         ApplicationModel appModel = resolveAppModelForBuild();
