@@ -1,16 +1,13 @@
 package io.quarkus.gradle.tasks;
 
-import static io.quarkus.gradle.tasks.ImageCheckRequirementsTask.*;
-
-import java.util.HashMap;
-import java.util.Map;
+import java.io.IOException;
 
 import javax.inject.Inject;
 
 import org.gradle.api.tasks.TaskAction;
 import org.gradle.work.DisableCachingByDefault;
 
-@DisableCachingByDefault(because = "Not cacheable")
+@DisableCachingByDefault(because = "The container image is not a file")
 public abstract class ImagePush extends ImageTask {
 
     @Inject
@@ -19,10 +16,7 @@ public abstract class ImagePush extends ImageTask {
     }
 
     @TaskAction
-    public void imagePush() {
-        Map<String, String> forcedProperties = new HashMap<String, String>();
-        forcedProperties.put(QUARKUS_CONTAINER_IMAGE_BUILD, "true");
-        forcedProperties.put(QUARKUS_CONTAINER_IMAGE_PUSH, "true");
-        getAdditionalForcedProperties().get().getProperties().putAll(forcedProperties);
+    public void imagePush() throws IOException {
+        buildImage();
     }
 }
