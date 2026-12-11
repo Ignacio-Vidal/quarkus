@@ -155,6 +155,9 @@ public class JvmStartupOptimizerArchiveBuildStep {
         // to actually execute the commands needed to generate the AppCDS file, either the JVM in the container image will be used
         // (if specified), or the JVM running the build
         String containerImage = determineContainerImage(packageConfig, jvmStartupOptimizerArchiveContainerImage);
+        // the archive only works on the platform of the image, which can differ from the one of the container host
+        String platform = jvmStartupOptimizerArchiveContainerImage
+                .flatMap(JvmStartupOptimizerArchiveContainerImageBuildItem::getPlatform).orElse(null);
         String javaBinPath = null;
         if (containerImage == null) {
             javaBinPath = System.getProperty("java.home") + File.separator + "bin" + File.separator
@@ -172,7 +175,8 @@ public class JvmStartupOptimizerArchiveBuildStep {
         log.infof("Launching %s creation process.", archiveType);
         boolean isFastJar = packageConfig.jar().type().usesFastJarLayout();
         if (archiveType == JvmStartupOptimizerArchiveType.AppCDS) {
-            archivePath = createAppCDSFromExit(jarResult, outputTarget.getOutputDirectory(), javaBinPath, containerImage, null,
+            archivePath = createAppCDSFromExit(jarResult, outputTarget.getOutputDirectory(), javaBinPath, containerImage,
+                    platform,
                     isFastJar);
         } else if (archiveType == JvmStartupOptimizerArchiveType.AOT
                 || archiveType == JvmStartupOptimizerArchiveType.SCC) {
@@ -185,10 +189,10 @@ public class JvmStartupOptimizerArchiveBuildStep {
                 additionalJvmArguments.addAll(jvmStartupOptimizerArchiveContainerImage.get().getAdditionalJvmArgs().get());
             }
             if (archiveType == JvmStartupOptimizerArchiveType.AOT) {
-                archivePath = createAot(jarResult, outputTarget.getOutputDirectory(), javaBinPath, containerImage, null,
+                archivePath = createAot(jarResult, outputTarget.getOutputDirectory(), javaBinPath, containerImage, platform,
                         isFastJar, additionalJvmArguments);
             } else {
-                archivePath = createScc(jarResult, outputTarget.getOutputDirectory(), javaBinPath, containerImage, null,
+                archivePath = createScc(jarResult, outputTarget.getOutputDirectory(), javaBinPath, containerImage, platform,
                         isFastJar, additionalJvmArguments);
             }
         } else {

@@ -13,6 +13,7 @@ public final class JvmStartupOptimizerArchiveContainerImageBuildItem extends Sim
 
     private final String containerImage;
     private final Optional<List<String>> additionalJvmArgs;
+    private final Optional<String> platform;
 
     @Deprecated(forRemoval = true, since = "3.34")
     public JvmStartupOptimizerArchiveContainerImageBuildItem(String containerImage) {
@@ -20,8 +21,17 @@ public final class JvmStartupOptimizerArchiveContainerImageBuildItem extends Sim
     }
 
     public JvmStartupOptimizerArchiveContainerImageBuildItem(String containerImage, Optional<List<String>> additionalJvmArgs) {
+        this(containerImage, additionalJvmArgs, Optional.empty());
+    }
+
+    /**
+     * @param platform the platform of the image, such as {@code linux/amd64}; empty for the platform of the container host
+     */
+    public JvmStartupOptimizerArchiveContainerImageBuildItem(String containerImage, Optional<List<String>> additionalJvmArgs,
+            Optional<String> platform) {
         this.containerImage = containerImage;
         this.additionalJvmArgs = additionalJvmArgs;
+        this.platform = platform;
     }
 
     public String getContainerImage() {
@@ -30,5 +40,9 @@ public final class JvmStartupOptimizerArchiveContainerImageBuildItem extends Sim
 
     public Optional<List<String>> getAdditionalJvmArgs() {
         return additionalJvmArgs;
+    }
+
+    public Optional<String> getPlatform() {
+        return platform;
     }
 }
