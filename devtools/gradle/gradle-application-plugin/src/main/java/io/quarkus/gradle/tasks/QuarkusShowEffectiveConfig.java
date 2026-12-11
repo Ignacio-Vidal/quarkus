@@ -51,8 +51,7 @@ public abstract class QuarkusShowEffectiveConfig extends QuarkusBuildTask {
         try {
             ApplicationModel appModel = resolveAppModelForBuild();
             EffectiveConfig effectiveConfig = effectiveProvider()
-                    .buildEffectiveConfiguration(appModel,
-                            getAdditionalForcedProperties().get().getProperties());
+                    .buildEffectiveConfiguration(appModel, forcedProperties());
             SmallRyeConfig config = effectiveConfig.getConfig();
             List<String> sourceNames = new ArrayList<>();
             config.getConfigSources().forEach(configSource -> sourceNames.add(configSource.getName()));
