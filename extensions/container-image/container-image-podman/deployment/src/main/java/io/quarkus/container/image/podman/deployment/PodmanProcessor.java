@@ -14,6 +14,8 @@ import io.quarkus.container.image.docker.common.deployment.CommonProcessor;
 import io.quarkus.container.spi.AvailableContainerImageExtensionBuildItem;
 import io.quarkus.container.spi.ContainerImageBuildRequestBuildItem;
 import io.quarkus.container.spi.ContainerImageBuilderBuildItem;
+import io.quarkus.container.spi.ContainerImageFromOutputRequestBuildItem;
+import io.quarkus.container.spi.ContainerImageFromOutputResultBuildItem;
 import io.quarkus.container.spi.ContainerImageInfoBuildItem;
 import io.quarkus.container.spi.ContainerImagePushRequestBuildItem;
 import io.quarkus.deployment.IsNormalNotRemoteDev;
@@ -66,6 +68,18 @@ public class PodmanProcessor extends CommonProcessor<PodmanConfig> {
 
         buildFromJar(podmanConfig, podmanStatusBuildItem, containerImageConfig, out, containerImageInfo, buildRequest,
                 pushRequest, artifactResultProducer, containerImageBuilder, packageConfig, ContainerRuntime.PODMAN);
+    }
+
+    @BuildStep(onlyIf = { IsNormalNotRemoteDev.class, PodmanBuild.class }, onlyIfNot = NativeBuild.class)
+    public ContainerImageFromOutputResultBuildItem podmanBuildFromOutput(PodmanConfig podmanConfig,
+            PodmanStatusBuildItem podmanStatusBuildItem,
+            ContainerImageConfig containerImageConfig,
+            OutputTargetBuildItem out,
+            ContainerImageInfoBuildItem containerImageInfo,
+            ContainerImageFromOutputRequestBuildItem request,
+            PackageConfig packageConfig) {
+        return buildFromOutput(podmanConfig, podmanStatusBuildItem, containerImageConfig, out, containerImageInfo, request,
+                packageConfig, ContainerRuntime.PODMAN);
     }
 
     @BuildStep(onlyIf = { IsNormalNotRemoteDev.class, NativeBuild.class, PodmanBuild.class })
