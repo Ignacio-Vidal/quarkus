@@ -282,6 +282,8 @@ public abstract class QuarkusBuildTask extends QuarkusTaskWithExtensionView {
         // Need to delete app-cds.jsa specially, because it's usually read-only and Gradle's delete file-system
         // operation doesn't delete "read only" files :(
         deleteFileIfExists(genDir.resolve(outputDirectory()).resolve("app-cds.jsa"));
+        // where the archive of a legacy jar or uber-jar is
+        deleteFileIfExists(genDir.resolve(APP_CDS));
         getFileSystemOperations().delete(delete -> {
             // Caching and "up-to-date" checks depend on the inputs, this 'delete()' should ensure that the up-to-date
             // checks work against "clean" outputs, considering that the outputs depend on the package-type.
@@ -370,10 +372,12 @@ public abstract class QuarkusBuildTask extends QuarkusTaskWithExtensionView {
                         copy.include("lib/**");
                         copy.include(QUARKUS_ARTIFACT_PROPERTIES);
                         copy.include(runnerJarFileName());
+                        copy.include(APP_CDS);
                     }
                     case MUTABLE_JAR, UBER_JAR -> {
                         copy.include(QUARKUS_ARTIFACT_PROPERTIES);
                         copy.include(runnerJarFileName());
+                        copy.include(APP_CDS);
                     }
                 }
             }

@@ -30,6 +30,7 @@ import org.gradle.api.file.FileCollection;
 import org.gradle.api.java.archives.Attributes;
 import org.gradle.api.plugins.BasePlugin;
 import org.gradle.api.plugins.JavaPlugin;
+import org.gradle.api.plugins.JavaPluginExtension;
 import org.gradle.api.provider.Property;
 import org.gradle.api.provider.Provider;
 import org.gradle.api.specs.Spec;
@@ -43,6 +44,8 @@ import org.gradle.api.tasks.compile.JavaCompile;
 import org.gradle.api.tasks.testing.Test;
 import org.gradle.tooling.provider.model.ToolingModelBuilderRegistry;
 
+import io.quarkus.deployment.pkg.PackageConfig;
+import io.quarkus.deployment.pkg.PackageConfig.JarConfig.AotConfig.AotType;
 import io.quarkus.gradle.actions.BeforeTestAction;
 import io.quarkus.gradle.dependency.ApplicationDeploymentClasspathBuilder;
 import io.quarkus.gradle.extension.QuarkusPluginExtension;
@@ -302,6 +305,16 @@ public class QuarkusPlugin implements Plugin<Project> {
                     normalClasspath.getDeploymentConfiguration(), serviceProvider, customFs, quarkusExt);
             build.dependsOn(quarkusBuildDependencies, quarkusBuildCacheableAppParts);
             build.getApplicationParts().from(quarkusBuildCacheableAppParts, quarkusBuildDependencies);
+            PackageConfig.JarConfig.AotConfig aot = quarkusExt.packageConfig().jar().aot();
+            boolean aotEnabled = aot.enabled();
+            AotType aotType = aot.type().orElse(AotType.AUTO);
+            // auto creates an AOT cache, which survives a restore, for bytecode targeting Java 25 or newer, else AppCDS
+            JavaPluginExtension java = project.getExtensions().getByType(JavaPluginExtension.class);
+            Provider<Integer> javaTarget = tasks.named(JavaPlugin.COMPILE_JAVA_TASK_NAME, JavaCompile.class)
+                    .flatMap(compile -> compile.getOptions().getRelease())
+                    .orElse(project.provider(() -> Integer.parseInt(java.getTargetCompatibility().getMajorVersion())));
+            build.getAppCdsEnabled().set(javaTarget.map(target -> aotEnabled
+                    && (aotType == AotType.AppCDS || aotType == AotType.AUTO && target < 25)));
             // it gives the jars back the modification times their AppCDS archive was created with
             build.getOutputs().doNotCacheIf("An AppCDS archive depends on the modification times of the jars",
                     t -> ((QuarkusBuild) t).hasAppCdsArchive());

@@ -8,7 +8,10 @@ import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.concurrent.TimeUnit;
+import java.util.stream.Stream;
 
 import org.junit.jupiter.api.Test;
 
@@ -22,36 +25,67 @@ public class AppCdsFromBuildCacheTest extends QuarkusGradleWrapperTestBase {
             "-Dquarkus.package.jar.aot.type=AppCDS" };
 
     @Test
-    public void appCdsArchiveRestoredFromTheBuildCache() throws Exception {
+    public void fastJarArchiveRestoredFromTheBuildCache() throws Exception {
         File projectDir = getProjectDir("basic-java-application-project");
 
-        BuildResult built = runGradleWrapper(projectDir, withTasks("clean", "quarkusBuild"));
+        BuildResult built = runGradleWrapper(projectDir, withTasks("fast-jar", "clean", "quarkusBuild"));
         assertThat(BuildResult.isSuccessful(built.getTasks().get(":quarkusAppPartsBuild"))).isTrue();
-        assertStartsWithArchive(projectDir);
+        assertStartsWithArchive(projectDir.toPath().resolve("build/quarkus-app"));
         // the dependency jars keep the times of their source, which differ on another machine or after a reinstall
         assertThat(Files.readAllLines(projectDir.toPath().resolve("build/quarkus-build/app/jar-timestamps.properties")))
                 .anyMatch(line -> line.startsWith("lib/boot/"))
                 .anyMatch(line -> line.startsWith("lib/main/"));
 
-        BuildResult fromCache = runGradleWrapper(projectDir, withTasks("clean", "quarkusBuild"));
+        BuildResult fromCache = runGradleWrapper(projectDir, withTasks("fast-jar", "clean", "quarkusBuild"));
         assertThat(fromCache.getTasks().get(":quarkusAppPartsBuild")).isEqualTo(BuildResult.FROM_CACHE);
-        assertStartsWithArchive(projectDir);
+        assertStartsWithArchive(projectDir.toPath().resolve("build/quarkus-app"));
     }
 
-    private static String[] withTasks(String... tasks) {
-        String[] args = new String[tasks.length + APP_CDS.length];
-        System.arraycopy(tasks, 0, args, 0, tasks.length);
-        System.arraycopy(APP_CDS, 0, args, tasks.length, APP_CDS.length);
-        return args;
+    @Test
+    public void legacyJarArchiveRestoredFromTheBuildCache() throws Exception {
+        File projectDir = getProjectDir("basic-java-application-project");
+
+        runGradleWrapper(projectDir, withTasks("legacy-jar", "clean", "quarkusBuild"));
+        assertStartsWithArchive(projectDir.toPath().resolve("build"));
+        assertThat(Files.readAllLines(projectDir.toPath().resolve("build/quarkus-build/app/jar-timestamps.properties")))
+                .anyMatch(line -> line.startsWith("lib/") && !line.startsWith("lib/modified-"));
+
+        BuildResult fromCache = runGradleWrapper(projectDir, withTasks("legacy-jar", "clean", "quarkusBuild"));
+        assertThat(fromCache.getTasks().get(":quarkusAppPartsBuild")).isEqualTo(BuildResult.FROM_CACHE);
+        assertStartsWithArchive(projectDir.toPath().resolve("build"));
+    }
+
+    @Test
+    public void uberJarArchiveIsNotRestoredFromTheBuildCache() throws Exception {
+        File projectDir = getProjectDir("basic-java-application-project");
+
+        runGradleWrapper(projectDir, withTasks("uber-jar", "clean", "quarkusBuild"));
+        assertStartsWithArchive(projectDir.toPath().resolve("build"));
+
+        // quarkusBuild creates the archive of an uber-jar, and a restore would change the runner jar it is bound to
+        BuildResult rebuilt = runGradleWrapper(projectDir, withTasks("uber-jar", "clean", "quarkusBuild"));
+        assertThat(rebuilt.getTasks().get(":quarkusBuild")).isEqualTo(BuildResult.SUCCESS_OUTCOME);
+        assertStartsWithArchive(projectDir.toPath().resolve("build"));
+    }
+
+    private static String[] withTasks(String jarType, String... tasks) {
+        List<String> args = new ArrayList<>(List.of(tasks));
+        args.addAll(List.of(APP_CDS));
+        args.add("-Dquarkus.package.jar.type=" + jarType);
+        return args.toArray(String[]::new);
     }
 
     // -Xshare:on makes the JVM fail when it cannot use the archive
-    private static void assertStartsWithArchive(File projectDir) throws Exception {
-        Path appDir = projectDir.toPath().resolve("build/quarkus-app");
+    private static void assertStartsWithArchive(Path appDir) throws Exception {
         assertThat(appDir.resolve("app-cds.jsa")).exists();
+        String jar;
+        try (Stream<Path> files = Files.list(appDir)) {
+            jar = files.map(f -> f.getFileName().toString())
+                    .filter(f -> f.equals("quarkus-run.jar") || f.endsWith("-runner.jar")).findFirst().orElseThrow();
+        }
         String java = Path.of(System.getProperty("java.home"), "bin", "java").toString();
         Process process = new ProcessBuilder(java, "-Xshare:on", "-XX:SharedArchiveFile=app-cds.jsa",
-                "-Dquarkus.http.port=0", "-jar", "quarkus-run.jar")
+                "-Dquarkus.http.port=0", "-jar", jar)
                 .directory(appDir.toFile()).redirectErrorStream(true).start();
         StringBuffer output = new StringBuffer();
         Thread reader = new Thread(() -> read(process.getInputStream(), output));
