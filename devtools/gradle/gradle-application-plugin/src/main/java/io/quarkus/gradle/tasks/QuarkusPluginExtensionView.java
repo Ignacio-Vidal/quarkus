@@ -56,6 +56,7 @@ public abstract class QuarkusPluginExtensionView {
         getQuarkusProfileEnvVariable().set(getProviderFactory().environmentVariable("QUARKUS_PROFILE"));
         getCachingRelevantProperties().set(extension.getCachingRelevantProperties());
         getForcedProperties().set(extension.forcedPropertiesProperty());
+        getNativeArgs().set(extension.nativeArgsProperty());
         getProjectProperties().set(quarkusAndPlatformProjectProperties());
     }
 
@@ -127,5 +128,9 @@ public abstract class QuarkusPluginExtensionView {
     @Input
     @Optional
     public abstract MapProperty<String, String> getForcedProperties();
+
+    // an input of the build tasks only when they build a native executable
+    @Internal
+    public abstract MapProperty<String, String> getNativeArgs();
 
 }

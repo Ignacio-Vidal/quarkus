@@ -23,6 +23,7 @@ import java.util.stream.Collectors;
 
 import org.jboss.logging.Logger;
 
+import io.dekorate.project.Project;
 import io.dekorate.utils.Serialization;
 import io.fabric8.kubernetes.api.model.APIResourceList;
 import io.fabric8.kubernetes.api.model.GenericKubernetesResource;
@@ -42,17 +43,25 @@ import io.fabric8.openshift.api.model.Route;
 import io.fabric8.openshift.client.OpenShiftClient;
 import io.quarkus.container.image.deployment.ContainerImageCapabilitiesUtil;
 import io.quarkus.container.image.deployment.ContainerImageConfig;
+import io.quarkus.container.spi.ContainerImageFromOutputRequestBuildItem;
+import io.quarkus.container.spi.ContainerImageFromOutputResultBuildItem;
 import io.quarkus.container.spi.ContainerImageInfoBuildItem;
+import io.quarkus.container.spi.FallbackContainerImageRegistryBuildItem;
 import io.quarkus.deployment.Capabilities;
 import io.quarkus.deployment.IsNormalNotRemoteDev;
 import io.quarkus.deployment.annotations.BuildProducer;
 import io.quarkus.deployment.annotations.BuildStep;
 import io.quarkus.deployment.builditem.ApplicationInfoBuildItem;
+import io.quarkus.deployment.pkg.PackageConfig;
 import io.quarkus.deployment.pkg.builditem.ArtifactResultBuildItem;
 import io.quarkus.deployment.pkg.builditem.DeploymentResultBuildItem;
 import io.quarkus.deployment.pkg.builditem.OutputTargetBuildItem;
 import io.quarkus.kubernetes.client.deployment.internal.KubernetesClientErrorHandler;
 import io.quarkus.kubernetes.client.spi.KubernetesClientBuildItem;
+import io.quarkus.kubernetes.spi.CustomKubernetesOutputDirBuildItem;
+import io.quarkus.kubernetes.spi.CustomProjectRootBuildItem;
+import io.quarkus.kubernetes.spi.DeployFromOutputRequestBuildItem;
+import io.quarkus.kubernetes.spi.DeployFromOutputResultBuildItem;
 import io.quarkus.kubernetes.spi.DeployStrategy;
 import io.quarkus.kubernetes.spi.GeneratedKubernetesResourceBuildItem;
 import io.quarkus.kubernetes.spi.KubernetesDeploymentClusterBuildItem;
@@ -143,6 +152,54 @@ public class KubernetesDeployer {
                     .produce(deploy(selectedDeploymentTarget.get().getEntry(), client,
                             outputDirectoryBuildItem.getOutputDirectory(),
                             openshiftConfig, applicationInfo, optionalResourceDefinitions));
+        }
+    }
+
+    @BuildStep(onlyIf = IsNormalNotRemoteDev.class)
+    public ContainerImageFromOutputRequestBuildItem requestImageToDeployFromOutput(
+            @SuppressWarnings("unused") DeployFromOutputRequestBuildItem request,
+            ContainerImageConfig containerImageConfig,
+            ContainerImageInfoBuildItem containerImage,
+            Optional<FallbackContainerImageRegistryBuildItem> fallbackRegistry,
+            List<PreventImplicitContainerImagePushBuildItem> preventImplicitContainerImagePush) {
+        // pushed as a deployment of a full build would push it
+        return new ContainerImageFromOutputRequestBuildItem(containerImageConfig.isPushExplicitlyEnabled()
+                || (!containerImageConfig.isPushExplicitlyDisabled() && KubernetesDeployerPrerequisite
+                        .implicitPush(containerImage, fallbackRegistry, preventImplicitContainerImagePush)));
+    }
+
+    @BuildStep(onlyIf = IsNormalNotRemoteDev.class)
+    public DeployFromOutputResultBuildItem deployFromOutput(
+            @SuppressWarnings("unused") DeployFromOutputRequestBuildItem request,
+            KubernetesClientBuildItem kubernetesClientBuilder,
+            Optional<SelectedKubernetesDeploymentTargetBuildItem> selectedDeploymentTarget,
+            ApplicationInfoBuildItem applicationInfo,
+            OutputTargetBuildItem outputTarget,
+            PackageConfig packageConfig,
+            KubernetesConfig kubernetesConfig,
+            OpenShiftConfig openshiftConfig,
+            Optional<CustomProjectRootBuildItem> customProjectRoot,
+            Optional<CustomKubernetesOutputDirBuildItem> customOutputDir,
+            List<KubernetesOptionalResourceDefinitionBuildItem> optionalResourceDefinitions,
+            // the manifests refer to this image, so it is built (and pushed) first
+            @SuppressWarnings("unused") List<ContainerImageFromOutputResultBuildItem> image) {
+        if (!KubernetesDeploy.INSTANCE.check(kubernetesClientBuilder)) {
+            throw new IllegalStateException("A deployment was requested, but quarkus.kubernetes.deploy is not enabled");
+        }
+        DeploymentTargetEntry target = selectedDeploymentTarget.map(SelectedKubernetesDeploymentTargetBuildItem::getEntry)
+                .orElseThrow(() -> new IllegalStateException(
+                        "A Kubernetes deployment was requested but no extension was found to build a container image. Consider adding one of following extensions: "
+                                + CONTAINER_IMAGE_EXTENSIONS_STR + "."));
+        // the manifests the build of the application wrote
+        Path projectRoot = KubernetesCommonHelper
+                .createProject(applicationInfo, customProjectRoot, KubernetesProcessor.getRunner(outputTarget, packageConfig))
+                .map(Project::getRoot)
+                .orElseThrow(() -> new IllegalStateException("No project found for " + applicationInfo.getName()));
+        Path manifests = KubernetesProcessor.manifestDirectory(projectRoot, kubernetesConfig, outputTarget, customOutputDir);
+        try (KubernetesClient client = kubernetesClientBuilder.buildClient()) {
+            DeploymentResultBuildItem result = deploy(target, client, manifests, openshiftConfig, applicationInfo,
+                    optionalResourceDefinitions);
+            return new DeployFromOutputResultBuildItem(result.getName(), result.getLabels());
         }
     }
 

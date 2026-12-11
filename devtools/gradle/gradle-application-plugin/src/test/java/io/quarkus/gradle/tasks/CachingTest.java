@@ -169,7 +169,9 @@ public class CachingTest extends BaseGradleTest {
         Map<String, String> env = cachingTestEnvironment(simulateCI);
 
         List<String> args = new ArrayList<>();
-        Collections.addAll(args, "build", "--info", "--stacktrace", "--build-cache", "--no-configuration-cache");
+        // the test moves build/ away, which a watching daemon may not notice before the next build, finding it up to date
+        Collections.addAll(args, "build", "--info", "--stacktrace", "--build-cache", "--no-configuration-cache",
+                "--no-watch-fs");
         if (packageType.equals("native-sources")) {
             args.add("-Dquarkus.native.enabled=true");
             args.add("-Dquarkus.native.sources-only=true");

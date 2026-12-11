@@ -27,6 +27,8 @@ import io.quarkus.container.image.deployment.ContainerImageConfig;
 import io.quarkus.container.image.deployment.util.NativeBinaryUtil;
 import io.quarkus.container.spi.ContainerImageBuildRequestBuildItem;
 import io.quarkus.container.spi.ContainerImageBuilderBuildItem;
+import io.quarkus.container.spi.ContainerImageFromOutputRequestBuildItem;
+import io.quarkus.container.spi.ContainerImageFromOutputResultBuildItem;
 import io.quarkus.container.spi.ContainerImageInfoBuildItem;
 import io.quarkus.container.spi.ContainerImagePushRequestBuildItem;
 import io.quarkus.deployment.annotations.BuildProducer;
@@ -46,6 +48,18 @@ public abstract class CommonProcessor<C extends CommonConfig> {
     protected static final String DOCKERFILE_LEGACY_JAR = "Dockerfile.legacy-jar";
     protected static final String DOCKERFILE_NATIVE = "Dockerfile.native";
     protected static final String DOCKER_DIRECTORY_NAME = "docker";
+
+    /**
+     * Returns {@code true} when the additional build arguments select a build stage with {@code --target}.
+     * The image is then the selected stage, not the last stage of the Dockerfile, so the Java version check of the
+     * last stage does not apply.
+     */
+    static boolean selectsBuildTarget(Optional<List<String>> additionalArgs) {
+        return additionalArgs.map(args -> args.stream()
+                .map(String::trim)
+                .anyMatch(arg -> arg.equals("--target") || arg.startsWith("--target=") || arg.startsWith("--target ")))
+                .orElse(false);
+    }
 
     protected abstract String getProcessorImplementation();
 
@@ -76,8 +90,10 @@ public abstract class CommonProcessor<C extends CommonConfig> {
             }
 
             var dockerfilePaths = getDockerfilePaths(config, false, packageConfig, out);
-            var dockerfileBaseInformation = DockerFileBaseInformationProvider.impl()
-                    .determine(dockerfilePaths.dockerfilePath());
+            var dockerfileBaseInformation = selectsBuildTarget(config.additionalArgs())
+                    ? Optional.<DockerFileBaseInformationProvider.DockerFileBaseInformation> empty()
+                    : DockerFileBaseInformationProvider.impl()
+                            .determine(dockerfilePaths.dockerfilePath(), config.buildArgs());
 
             if (dockerfileBaseInformation.isPresent() && (dockerfileBaseInformation.get().javaVersion() < 21)) {
                 throw new IllegalStateException(
@@ -120,6 +136,48 @@ public abstract class CommonProcessor<C extends CommonConfig> {
 
             containerImageBuilder.produce(new ContainerImageBuilderBuildItem(getProcessorImplementation()));
         }
+    }
+
+    /**
+     * Builds the image from the output of an earlier production build, the same way {@link #buildFromJar} does.
+     */
+    protected ContainerImageFromOutputResultBuildItem buildFromOutput(C config,
+            ContainerRuntimeStatusBuildItem containerRuntimeStatusBuildItem,
+            ContainerImageConfig containerImageConfig,
+            OutputTargetBuildItem out,
+            ContainerImageInfoBuildItem containerImageInfo,
+            ContainerImageFromOutputRequestBuildItem request,
+            PackageConfig packageConfig,
+            ContainerRuntime... containerRuntimes) {
+        List<ArtifactResultBuildItem> results = new ArrayList<>(1);
+        buildFromJar(config, containerRuntimeStatusBuildItem, containerImageConfig, out, containerImageInfo,
+                Optional.of(new ContainerImageBuildRequestBuildItem()),
+                request.isPush() ? Optional.of(new ContainerImagePushRequestBuildItem()) : Optional.empty(),
+                results::add, ignored -> {
+                }, packageConfig, containerRuntimes);
+        ArtifactResultBuildItem result = results.get(0);
+        return new ContainerImageFromOutputResultBuildItem(result.getType(), result.getMetadata());
+    }
+
+    /**
+     * Builds the image of the native executable an earlier production build left in the output directory.
+     */
+    protected ContainerImageFromOutputResultBuildItem buildNativeFromOutput(C config,
+            ContainerRuntimeStatusBuildItem containerRuntimeStatusBuildItem,
+            ContainerImageConfig containerImageConfig,
+            OutputTargetBuildItem out,
+            ContainerImageInfoBuildItem containerImageInfo,
+            ContainerImageFromOutputRequestBuildItem request,
+            PackageConfig packageConfig,
+            ContainerRuntime... containerRuntimes) {
+        List<ArtifactResultBuildItem> results = new ArrayList<>(1);
+        buildFromNativeImage(config, containerRuntimeStatusBuildItem, containerImageConfig, containerImageInfo,
+                Optional.of(new ContainerImageBuildRequestBuildItem()),
+                request.isPush() ? Optional.of(new ContainerImagePushRequestBuildItem()) : Optional.empty(),
+                out, results::add, ignored -> {
+                }, packageConfig, NativeBinaryUtil.nativeImageFromOutput(out, packageConfig), containerRuntimes);
+        ArtifactResultBuildItem result = results.get(0);
+        return new ContainerImageFromOutputResultBuildItem(result.getType(), result.getMetadata());
     }
 
     private Optional<BuiltContainerInfo> determineBuiltContainerInfo(String executableName, String builtContainerImage) {

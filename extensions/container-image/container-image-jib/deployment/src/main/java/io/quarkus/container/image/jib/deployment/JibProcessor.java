@@ -18,6 +18,7 @@ import java.nio.file.DirectoryStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
+import java.nio.file.StandardCopyOption;
 import java.security.DigestException;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -32,6 +33,9 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ExecutionException;
 import java.util.function.Predicate;
+import java.util.jar.Attributes;
+import java.util.jar.JarFile;
+import java.util.jar.Manifest;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
@@ -65,12 +69,15 @@ import com.google.cloud.tools.jib.event.events.ProgressEvent;
 import com.google.cloud.tools.jib.event.progress.ProgressEventHandler;
 import com.google.cloud.tools.jib.frontend.CredentialRetrieverFactory;
 
+import io.quarkus.bootstrap.util.IoUtils;
 import io.quarkus.builder.Version;
 import io.quarkus.container.image.deployment.ContainerImageConfig;
 import io.quarkus.container.image.deployment.util.NativeBinaryUtil;
 import io.quarkus.container.spi.AvailableContainerImageExtensionBuildItem;
 import io.quarkus.container.spi.ContainerImageBuildRequestBuildItem;
 import io.quarkus.container.spi.ContainerImageBuilderBuildItem;
+import io.quarkus.container.spi.ContainerImageFromOutputRequestBuildItem;
+import io.quarkus.container.spi.ContainerImageFromOutputResultBuildItem;
 import io.quarkus.container.spi.ContainerImageInfoBuildItem;
 import io.quarkus.container.spi.ContainerImageLabelBuildItem;
 import io.quarkus.container.spi.ContainerImagePushRequestBuildItem;
@@ -88,10 +95,13 @@ import io.quarkus.deployment.pkg.builditem.CurateOutcomeBuildItem;
 import io.quarkus.deployment.pkg.builditem.JarBuildItem;
 import io.quarkus.deployment.pkg.builditem.JvmStartupOptimizerArchiveContainerImageBuildItem;
 import io.quarkus.deployment.pkg.builditem.JvmStartupOptimizerArchiveResultBuildItem;
+import io.quarkus.deployment.pkg.builditem.JvmStartupOptimizerArchiveType;
 import io.quarkus.deployment.pkg.builditem.NativeImageBuildItem;
 import io.quarkus.deployment.pkg.builditem.OutputTargetBuildItem;
 import io.quarkus.deployment.pkg.builditem.UpxCompressedBuildItem;
 import io.quarkus.deployment.pkg.jar.FastJarFormat;
+import io.quarkus.deployment.pkg.jar.LegacyThinJarFormat;
+import io.quarkus.deployment.pkg.steps.JvmStartupOptimizerArchiveBuildStep;
 import io.quarkus.deployment.pkg.steps.NativeBuild;
 import io.quarkus.deployment.util.ContainerRuntimeUtil;
 import io.quarkus.fs.util.ZipUtils;
@@ -122,6 +132,12 @@ public class JibProcessor {
                     ? REMOTE_DEV_FOLDER_PERMISSIONS
                     : REMOTE_DEV_FILE_PERMISSIONS;
 
+    private static final Map<String, JvmStartupOptimizerArchiveType> STARTUP_ARCHIVES = Map.of(
+            "app-cds.jsa", JvmStartupOptimizerArchiveType.AppCDS,
+            "app.aot", JvmStartupOptimizerArchiveType.AOT,
+            "app-scc", JvmStartupOptimizerArchiveType.SCC);
+    private static final String IMAGE_STAGING_DIR = "quarkus-container-image";
+
     private static final OwnershipProvider REMOTE_DEV_OWNERSHIP_PROVIDER = (sourcePath,
             destinationPath) -> DEFAULT_BASE_IMAGE_USER;
 
@@ -145,7 +161,7 @@ public class JibProcessor {
 
         producer.produce(
                 new JvmStartupOptimizerArchiveContainerImageBuildItem(determineBaseJvmImage(jibConfig, compiledJavaVersion),
-                        jibConfig.jvmAdditionalArguments()));
+                        jibConfig.jvmAdditionalArguments(), archivePlatform(jibConfig.platforms())));
     }
 
     private String determineBaseJvmImage(ContainerImageJibConfig jibConfig, CompiledJavaVersionBuildItem compiledJavaVersion) {
@@ -178,6 +194,163 @@ public class JibProcessor {
         if (!buildContainerImage && !pushContainerImage) {
             return;
         }
+        artifactResultProducer.produce(buildJarImage(containerImageConfig, jibConfig, packageConfig, containerImage,
+                sourceJar, mainClass, outputTarget, curateOutcome, compiledJavaVersion, pushContainerImage,
+                pushRequest.isPresent(), containerImageLabels, jvmStartupOptimizerArchiveResult));
+        containerImageBuilder.produce(new ContainerImageBuilderBuildItem(JIB));
+    }
+
+    @BuildStep(onlyIf = { IsProduction.class, JibBuild.class }, onlyIfNot = NativeBuild.class)
+    public ContainerImageFromOutputResultBuildItem buildFromOutput(ContainerImageConfig containerImageConfig,
+            ContainerImageJibConfig jibConfig,
+            PackageConfig packageConfig,
+            ContainerImageInfoBuildItem containerImage,
+            OutputTargetBuildItem outputTarget,
+            CurateOutcomeBuildItem curateOutcome,
+            CompiledJavaVersionBuildItem compiledJavaVersion,
+            List<ContainerImageLabelBuildItem> containerImageLabels,
+            ContainerImageFromOutputRequestBuildItem request) {
+        PackageConfig.JarConfig.JarType jarType = packageConfig.jar().type();
+        ArtifactResultBuildItem result;
+        if (jarType.usesFastJarLayout()) {
+            Path appDir = outputTarget.getOutputDirectory().resolve(FastJarFormat.DEFAULT_FAST_JAR_DIRECTORY_NAME);
+            JarBuildItem sourceJar = new JarBuildItem(appDir.resolve(FastJarFormat.QUARKUS_RUN_JAR), null,
+                    appDir.resolve(FastJarFormat.LIB), jarType, null);
+            result = buildJarImage(containerImageConfig, jibConfig, packageConfig, containerImage, sourceJar, null,
+                    outputTarget, curateOutcome, compiledJavaVersion, request.isPush(), request.isPush(),
+                    containerImageLabels, startupArchiveForImage(packageConfig, jibConfig, compiledJavaVersion,
+                            outputTarget, sourceJar));
+        } else {
+            // where the build left the runner jar and, for a legacy jar, its lib directory
+            Path packageDir = outputTarget.getOutputDirectory();
+            Path runnerJar = packageDir.resolve(outputTarget.getBaseName() + packageConfig.computedRunnerSuffix() + ".jar");
+            // a legacy jar has its dependencies in lib, an uber-jar has none
+            Path libDir = jarType == PackageConfig.JarConfig.JarType.UBER_JAR ? null
+                    : packageDir.resolve(LegacyThinJarFormat.LIB);
+            JarBuildItem sourceJar = new JarBuildItem(runnerJar, null, libDir, jarType, null);
+            // Jib runs the class the build wrote as the jar's main class
+            result = buildJarImage(containerImageConfig, jibConfig, packageConfig, containerImage, sourceJar,
+                    new MainClassBuildItem(mainClass(runnerJar)), outputTarget, curateOutcome, compiledJavaVersion,
+                    request.isPush(), request.isPush(), containerImageLabels, Optional.empty());
+        }
+        return new ContainerImageFromOutputResultBuildItem(result.getType(), result.getMetadata());
+    }
+
+    /**
+     * The {@code Main-Class} of the manifest of {@code jar}.
+     */
+    static String mainClass(Path jar) {
+        if (!Files.exists(jar)) {
+            throw new IllegalStateException(jar + " does not exist; build the application before its container image");
+        }
+        try (JarFile jarFile = new JarFile(jar.toFile())) {
+            Manifest manifest = jarFile.getManifest();
+            String mainClass = manifest == null ? null : manifest.getMainAttributes().getValue(Attributes.Name.MAIN_CLASS);
+            if (mainClass == null) {
+                throw new IllegalStateException(jar + " has no Main-Class in its manifest");
+            }
+            return mainClass;
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
+    }
+
+    /**
+     * The build created the startup archive with its own JVM, which the JVM of the base image cannot use, so it is created
+     * again with that JVM, in a copy of the application that leaves the output of the build as it was.
+     */
+    private Optional<JvmStartupOptimizerArchiveResultBuildItem> startupArchiveForImage(PackageConfig packageConfig,
+            ContainerImageJibConfig jibConfig, CompiledJavaVersionBuildItem compiledJavaVersion,
+            OutputTargetBuildItem outputTarget, JarBuildItem sourceJar) {
+        Path appDir = sourceJar.getPath().getParent();
+        Optional<JvmStartupOptimizerArchiveType> type = archiveType(appDir);
+        if (type.isEmpty()) {
+            return Optional.empty();
+        }
+        Optional<String> platform = archivePlatform(jibConfig.platforms());
+        if (platform.isEmpty()) {
+            log.warnf("An %s archive only works for one platform, so the multi-platform image has none", type.get());
+            return Optional.empty();
+        }
+        Path stagingDir = outputTarget.getOutputDirectory().resolve(IMAGE_STAGING_DIR);
+        Path stagedAppDir = stagingDir.resolve(appDir.getFileName());
+        try {
+            IoUtils.createOrEmptyDir(stagingDir);
+            stageApplication(appDir, stagedAppDir);
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
+        // the same arguments as when the archive is created for an image during the build
+        List<String> additionalJvmArguments = new ArrayList<>(
+                packageConfig.jar().aot().additionalRecordingArgs().orElse(List.of()));
+        additionalJvmArguments.addAll(jibConfig.jvmAdditionalArguments().orElse(List.of()));
+        log.infof("Creating the %s archive with the JVM of the base image for %s", type.get(), platform.get());
+        Path archive = JvmStartupOptimizerArchiveBuildStep.createInContainer(type.get(), stagingDir, stagedAppDir,
+                determineBaseJvmImage(jibConfig, compiledJavaVersion), platform.get(), additionalJvmArguments);
+        if (archive == null) {
+            log.warnf("Unable to create the %s archive with the JVM of the base image; the image has none", type.get());
+            return Optional.empty();
+        }
+        return Optional.of(new JvmStartupOptimizerArchiveResultBuildItem(archive, type.get()));
+    }
+
+    /**
+     * The type of the startup archive the build created in {@code appDir}, if any.
+     */
+    static Optional<JvmStartupOptimizerArchiveType> archiveType(Path appDir) {
+        for (Map.Entry<String, JvmStartupOptimizerArchiveType> archive : STARTUP_ARCHIVES.entrySet()) {
+            if (Files.exists(appDir.resolve(archive.getKey()))) {
+                return Optional.of(archive.getValue());
+            }
+        }
+        return Optional.empty();
+    }
+
+    /**
+     * The platform of the image the archive is created for, empty when the image is for several platforms.
+     */
+    static Optional<String> archivePlatform(Optional<Set<String>> platforms) {
+        if (platforms.isEmpty() || platforms.get().isEmpty()) {
+            // Jib's default
+            return Optional.of("linux/amd64");
+        }
+        return platforms.get().size() == 1 ? Optional.of(platforms.get().iterator().next()) : Optional.empty();
+    }
+
+    /**
+     * Copies the application without its archives, keeping the modification times an archive can be bound to.
+     */
+    static void stageApplication(Path appDir, Path stagedAppDir) throws IOException {
+        try (Stream<Path> files = Files.walk(appDir)) {
+            for (Path file : (Iterable<Path>) files::iterator) {
+                Path relative = appDir.relativize(file);
+                if (relative.getNameCount() > 0 && STARTUP_ARCHIVES.containsKey(relative.getName(0).toString())) {
+                    continue;
+                }
+                Path target = stagedAppDir.resolve(relative.toString());
+                if (Files.isDirectory(file)) {
+                    Files.createDirectories(target);
+                } else {
+                    Files.copy(file, target, StandardCopyOption.COPY_ATTRIBUTES);
+                }
+            }
+        }
+    }
+
+    @SuppressWarnings("deprecation") // legacy JAR
+    private ArtifactResultBuildItem buildJarImage(ContainerImageConfig containerImageConfig,
+            ContainerImageJibConfig jibConfig,
+            PackageConfig packageConfig,
+            ContainerImageInfoBuildItem containerImage,
+            JarBuildItem sourceJar,
+            MainClassBuildItem mainClass,
+            OutputTargetBuildItem outputTarget,
+            CurateOutcomeBuildItem curateOutcome,
+            CompiledJavaVersionBuildItem compiledJavaVersion,
+            boolean pushContainerImage,
+            boolean pushRequested,
+            List<ContainerImageLabelBuildItem> containerImageLabels,
+            Optional<JvmStartupOptimizerArchiveResultBuildItem> jvmStartupOptimizerArchiveResult) {
         validateBuildTar(containerImageConfig, pushContainerImage);
 
         JibContainerBuilder jibContainerBuilder;
@@ -198,16 +371,15 @@ public class JibProcessor {
         handleExtraFiles(outputTarget, jibContainerBuilder);
         log.info("Starting (local) container image build for jar using jib.");
         JibContainer container = containerize(containerImageConfig, jibConfig, containerImage, jibContainerBuilder,
-                outputTarget, pushRequest.isPresent());
+                outputTarget, pushRequested);
         writeOutputFiles(container, jibConfig, outputTarget);
 
-        artifactResultProducer.produce(new ArtifactResultBuildItem(null, "jar-container",
+        return new ArtifactResultBuildItem(null, "jar-container",
                 Map.of("container-image", container.getTargetImage().toString(),
                         "pull-required", Boolean.toString(pushContainerImage),
                         "working-directory", jibConfig.workingDirectory(),
                         ArtifactResultBuildItem.METADATA_OUTPUT_DIRECTORY,
-                        outputTarget.getOutputDirectory().toAbsolutePath().toString())));
-        containerImageBuilder.produce(new ContainerImageBuilderBuildItem(JIB));
+                        outputTarget.getOutputDirectory().toAbsolutePath().toString()));
     }
 
     @BuildStep(onlyIf = { IsProduction.class, JibBuild.class, NativeBuild.class })
@@ -227,6 +399,32 @@ public class JibProcessor {
         if (!buildContainerImage && !pushContainerImage) {
             return;
         }
+        artifactResultProducer.produce(buildNativeImage(containerImageConfig, jibConfig, containerImage, nativeImage,
+                outputTarget, pushContainerImage, containerImageLabels));
+        containerImageBuilder.produce(new ContainerImageBuilderBuildItem(JIB));
+    }
+
+    @BuildStep(onlyIf = { IsProduction.class, JibBuild.class, NativeBuild.class })
+    public ContainerImageFromOutputResultBuildItem buildNativeFromOutput(ContainerImageConfig containerImageConfig,
+            ContainerImageJibConfig jibConfig,
+            PackageConfig packageConfig,
+            ContainerImageInfoBuildItem containerImage,
+            OutputTargetBuildItem outputTarget,
+            List<ContainerImageLabelBuildItem> containerImageLabels,
+            ContainerImageFromOutputRequestBuildItem request) {
+        ArtifactResultBuildItem result = buildNativeImage(containerImageConfig, jibConfig, containerImage,
+                NativeBinaryUtil.nativeImageFromOutput(outputTarget, packageConfig), outputTarget, request.isPush(),
+                containerImageLabels);
+        return new ContainerImageFromOutputResultBuildItem(result.getType(), result.getMetadata());
+    }
+
+    private ArtifactResultBuildItem buildNativeImage(ContainerImageConfig containerImageConfig,
+            ContainerImageJibConfig jibConfig,
+            ContainerImageInfoBuildItem containerImage,
+            NativeImageBuildItem nativeImage,
+            OutputTargetBuildItem outputTarget,
+            boolean pushContainerImage,
+            List<ContainerImageLabelBuildItem> containerImageLabels) {
         validateBuildTar(containerImageConfig, pushContainerImage);
 
         if (!NativeBinaryUtil.nativeIsLinuxBinary(nativeImage)) {
@@ -245,10 +443,9 @@ public class JibProcessor {
                 outputTarget, pushContainerImage);
         writeOutputFiles(container, jibConfig, outputTarget);
 
-        artifactResultProducer.produce(new ArtifactResultBuildItem(null, "native-container",
+        return new ArtifactResultBuildItem(null, "native-container",
                 Map.of("container-image", container.getTargetImage().toString(), "pull-required",
-                        "" + pushContainerImage)));
-        containerImageBuilder.produce(new ContainerImageBuilderBuildItem(JIB));
+                        "" + pushContainerImage));
     }
 
     private void validateBuildTar(ContainerImageConfig containerImageConfig, boolean pushRequested) {

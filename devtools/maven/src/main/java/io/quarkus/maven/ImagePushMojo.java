@@ -19,4 +19,9 @@ public class ImagePushMojo extends AbstractImageMojo {
         systemProperties.put("quarkus.container-image.push", "true");
         return super.beforeExecute();
     }
+
+    @Override
+    protected boolean push() {
+        return true;
+    }
 }

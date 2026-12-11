@@ -7,8 +7,11 @@ import static io.quarkus.gradle.tooling.dependency.DependencyDataCollector.decla
 
 import java.io.File;
 import java.nio.file.Path;
+import java.util.ArrayDeque;
+import java.util.Deque;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
@@ -26,10 +29,14 @@ import org.gradle.api.artifacts.Configuration;
 import org.gradle.api.artifacts.ConfigurationContainer;
 import org.gradle.api.artifacts.ExternalModuleDependency;
 import org.gradle.api.artifacts.ProjectDependency;
+import org.gradle.api.artifacts.result.DependencyResult;
+import org.gradle.api.artifacts.result.ResolvedComponentResult;
+import org.gradle.api.artifacts.result.ResolvedDependencyResult;
 import org.gradle.api.file.FileCollection;
 import org.gradle.api.java.archives.Attributes;
 import org.gradle.api.plugins.BasePlugin;
 import org.gradle.api.plugins.JavaPlugin;
+import org.gradle.api.plugins.JavaPluginExtension;
 import org.gradle.api.provider.Property;
 import org.gradle.api.provider.Provider;
 import org.gradle.api.specs.Spec;
@@ -43,6 +50,8 @@ import org.gradle.api.tasks.compile.JavaCompile;
 import org.gradle.api.tasks.testing.Test;
 import org.gradle.tooling.provider.model.ToolingModelBuilderRegistry;
 
+import io.quarkus.deployment.pkg.PackageConfig;
+import io.quarkus.deployment.pkg.PackageConfig.JarConfig.AotConfig.AotType;
 import io.quarkus.gradle.actions.BeforeTestAction;
 import io.quarkus.gradle.dependency.ApplicationDeploymentClasspathBuilder;
 import io.quarkus.gradle.extension.QuarkusPluginExtension;
@@ -52,6 +61,7 @@ import io.quarkus.gradle.tasks.Deploy;
 import io.quarkus.gradle.tasks.ImageBuild;
 import io.quarkus.gradle.tasks.ImageCheckRequirementsTask;
 import io.quarkus.gradle.tasks.ImagePush;
+import io.quarkus.gradle.tasks.ImageTask;
 import io.quarkus.gradle.tasks.QuarkusAddExtension;
 import io.quarkus.gradle.tasks.QuarkusApplicationModelTask;
 import io.quarkus.gradle.tasks.QuarkusBuild;
@@ -302,6 +312,19 @@ public class QuarkusPlugin implements Plugin<Project> {
                     normalClasspath.getDeploymentConfiguration(), serviceProvider, customFs, quarkusExt);
             build.dependsOn(quarkusBuildDependencies, quarkusBuildCacheableAppParts);
             build.getApplicationParts().from(quarkusBuildCacheableAppParts, quarkusBuildDependencies);
+            PackageConfig.JarConfig.AotConfig aot = quarkusExt.packageConfig().jar().aot();
+            boolean aotEnabled = aot.enabled();
+            AotType aotType = aot.type().orElse(AotType.AUTO);
+            // auto creates an AOT cache, which survives a restore, for bytecode targeting Java 25 or newer, else AppCDS
+            JavaPluginExtension java = project.getExtensions().getByType(JavaPluginExtension.class);
+            Provider<Integer> javaTarget = tasks.named(JavaPlugin.COMPILE_JAVA_TASK_NAME, JavaCompile.class)
+                    .flatMap(compile -> compile.getOptions().getRelease())
+                    .orElse(project.provider(() -> Integer.parseInt(java.getTargetCompatibility().getMajorVersion())));
+            build.getAppCdsEnabled().set(javaTarget.map(target -> aotEnabled
+                    && (aotType == AotType.AppCDS || aotType == AotType.AUTO && target < 25)));
+            // it gives the jars back the modification times their AppCDS archive was created with
+            build.getOutputs().doNotCacheIf("An AppCDS archive depends on the modification times of the jars",
+                    t -> ((QuarkusBuild) t).hasAppCdsArchive());
             build.getOutputs().doNotCacheIf(
                     "Only collects and combines the outputs of " + QUARKUS_BUILD_APP_PARTS_TASK_NAME + " and "
                             + QUARKUS_BUILD_DEP_TASK_NAME + ", see 'cacheLargeArtifacts' in the 'quarkus' Gradle extension " +
@@ -327,7 +350,7 @@ public class QuarkusPlugin implements Plugin<Project> {
             configureQuarkusBuildTask(project, task, quarkusBuildAppModelTask,
                     normalClasspath.getDeploymentConfiguration(), serviceProvider, customFs, quarkusExt);
             task.getBuilderName().set(quarkusRequiredExtension.flatMap(ImageCheckRequirementsTask::getOutputFile));
-            task.finalizedBy(quarkusBuild);
+            wireImageTask(task, quarkusBuild);
         });
 
         TaskProvider<ImagePush> imagePushTask = tasks.register(IMAGE_PUSH_TASK_NAME, ImagePush.class, task -> {
@@ -335,13 +358,20 @@ public class QuarkusPlugin implements Plugin<Project> {
             configureQuarkusBuildTask(project, task, quarkusBuildAppModelTask,
                     normalClasspath.getDeploymentConfiguration(), serviceProvider, customFs, quarkusExt);
             task.getBuilderName().set(quarkusRequiredExtension.flatMap(ImageCheckRequirementsTask::getOutputFile));
-            task.finalizedBy(quarkusBuild);
+            wireImageTask(task, quarkusBuild);
         });
 
         TaskProvider<Deploy> deployTask = tasks.register(DEPLOY_TASK_NAME, Deploy.class, task -> {
             configureQuarkusBuildTask(project, task, quarkusBuildAppModelTask,
                     normalClasspath.getDeploymentConfiguration(), serviceProvider, customFs, quarkusExt);
-            task.finalizedBy(quarkusBuild);
+            Provider<ResolvedComponentResult> runtimeRoot = project.getConfigurations()
+                    .getByName(JavaPlugin.RUNTIME_CLASSPATH_CONFIGURATION_NAME).getIncoming().getResolutionResult()
+                    .getRootComponent();
+            task.getDependsOnOpenshift().set(runtimeRoot.map(root -> dependsOn(root, "quarkus-openshift")));
+            task.getDependsOnKubernetes().set(runtimeRoot.map(root -> dependsOn(root, "quarkus-kubernetes")));
+            // providers without a producer, as Gradle doesn't evaluate the value of one with a producer it knows
+            task.dependsOn(project.provider(() -> task.fromBuildOutput().get() ? List.of(quarkusBuild) : List.of()));
+            task.finalizedBy(project.provider(() -> task.finalizedByQuarkusBuild().get() ? List.of(quarkusBuild) : List.of()));
         });
 
         TaskProvider<BuildAotEnhancedImage> buildAotEnhancedImageTask = tasks.register(BUILD_AOT_ENHANCED_IMAGE_TASK_NAME,
@@ -672,14 +702,43 @@ public class QuarkusPlugin implements Plugin<Project> {
         task.getPlatformInfo().configureFrom(classpath.getPlatformPropertiesConfiguration());
         task.getDeploymentClasspath().configureFrom(classpath.getDeploymentConfiguration());
         task.getCompileOnlyClasspath().configureFrom(classpath.getCompileOnlyWithoutResolvingDeployment());
-        task.dependsOn(classpath.getDeploymentConfiguration().getIncoming().getFiles().getBuildDependencies());
-        Path projectDir = project.getLayout().getProjectDirectory().getAsFile().toPath();
-        task.getDeploymentClasspathSnapshot().set(project.provider(() -> QuarkusApplicationModelTask
-                .deploymentClasspathSnapshot(classpath.getDeploymentConfiguration().getIncoming().getArtifacts(),
-                        projectDir)));
+        task.getDeploymentClasspathFiles().from(classpath.getDeploymentConfiguration());
+        File projectDir = project.getLayout().getProjectDirectory().getAsFile();
+        // evaluated when the task runs, after the artifacts were built, so the files are not configuration cache inputs
+        task.getDeploymentClasspathSnapshot().set(classpath.getDeploymentConfiguration().getIncoming().getArtifacts()
+                .getResolvedArtifacts()
+                .map(artifacts -> QuarkusApplicationModelTask.deploymentClasspathSnapshot(artifacts, projectDir.toPath())));
         task.getApplicationModel().set(project.getLayout().getBuildDirectory().file(quarkusModelFile));
         task.getApplicationModelDigest().set(project.getLayout().getBuildDirectory()
                 .file(quarkusModelFile.substring(0, quarkusModelFile.lastIndexOf('.')) + ".digest"));
+    }
+
+    /**
+     * Whether the application depends on the given artifact, directly or not.
+     */
+    private static boolean dependsOn(ResolvedComponentResult root, String artifactId) {
+        Set<ResolvedComponentResult> seen = new HashSet<>();
+        Deque<ResolvedComponentResult> next = new ArrayDeque<>(List.of(root));
+        while (!next.isEmpty()) {
+            ResolvedComponentResult component = next.pop();
+            if (!seen.add(component)) {
+                continue;
+            }
+            if (component.getModuleVersion() != null && artifactId.equals(component.getModuleVersion().getName())) {
+                return true;
+            }
+            for (DependencyResult dependency : component.getDependencies()) {
+                if (dependency instanceof ResolvedDependencyResult resolved) {
+                    next.push(resolved.getSelected());
+                }
+            }
+        }
+        return false;
+    }
+
+    private static void wireImageTask(ImageTask task, TaskProvider<QuarkusBuild> quarkusBuild) {
+        // without an output to build the image from, the task fails without building the application
+        task.dependsOn(task.fromBuildOutput().map(fromOutput -> fromOutput ? List.of(quarkusBuild) : List.of()));
     }
 
     private static void configureQuarkusBuildTask(Project project, QuarkusBuildTask task,

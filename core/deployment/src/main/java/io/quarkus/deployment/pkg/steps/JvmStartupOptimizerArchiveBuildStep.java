@@ -155,6 +155,9 @@ public class JvmStartupOptimizerArchiveBuildStep {
         // to actually execute the commands needed to generate the AppCDS file, either the JVM in the container image will be used
         // (if specified), or the JVM running the build
         String containerImage = determineContainerImage(packageConfig, jvmStartupOptimizerArchiveContainerImage);
+        // the archive only works on the platform of the image, which can differ from the one of the container host
+        String platform = jvmStartupOptimizerArchiveContainerImage
+                .flatMap(JvmStartupOptimizerArchiveContainerImageBuildItem::getPlatform).orElse(null);
         String javaBinPath = null;
         if (containerImage == null) {
             javaBinPath = System.getProperty("java.home") + File.separator + "bin" + File.separator
@@ -172,7 +175,8 @@ public class JvmStartupOptimizerArchiveBuildStep {
         log.infof("Launching %s creation process.", archiveType);
         boolean isFastJar = packageConfig.jar().type().usesFastJarLayout();
         if (archiveType == JvmStartupOptimizerArchiveType.AppCDS) {
-            archivePath = createAppCDSFromExit(jarResult, outputTarget, javaBinPath, containerImage,
+            archivePath = createAppCDSFromExit(jarResult, outputTarget.getOutputDirectory(), javaBinPath, containerImage,
+                    platform,
                     isFastJar);
         } else if (archiveType == JvmStartupOptimizerArchiveType.AOT
                 || archiveType == JvmStartupOptimizerArchiveType.SCC) {
@@ -185,11 +189,11 @@ public class JvmStartupOptimizerArchiveBuildStep {
                 additionalJvmArguments.addAll(jvmStartupOptimizerArchiveContainerImage.get().getAdditionalJvmArgs().get());
             }
             if (archiveType == JvmStartupOptimizerArchiveType.AOT) {
-                archivePath = createAot(jarResult, outputTarget, javaBinPath, containerImage, isFastJar,
-                        additionalJvmArguments);
+                archivePath = createAot(jarResult, outputTarget.getOutputDirectory(), javaBinPath, containerImage, platform,
+                        isFastJar, additionalJvmArguments);
             } else {
-                archivePath = createScc(jarResult, outputTarget, javaBinPath, containerImage, isFastJar,
-                        additionalJvmArguments);
+                archivePath = createScc(jarResult, outputTarget.getOutputDirectory(), javaBinPath, containerImage, platform,
+                        isFastJar, additionalJvmArguments);
             }
         } else {
             throw new IllegalStateException("Unsupported archive type: " + archiveType);
@@ -240,7 +244,7 @@ public class JvmStartupOptimizerArchiveBuildStep {
 
     // the idea here is to use 'docker run -v ... java ...' in order to utilize the JVM of the builder image to
     // generate the classes file on the host
-    private List<String> dockerRunCommands(OutputTargetBuildItem outputTarget, String containerImage,
+    private static List<String> dockerRunCommands(Path mountedDirectory, String containerImage, String platform,
             String containerWorkingDir) {
         ContainerRuntime containerRuntime = detectContainerRuntime(true);
 
@@ -248,7 +252,7 @@ public class JvmStartupOptimizerArchiveBuildStep {
         command.add(containerRuntime.getExecutableName());
         command.add("run");
         command.add("-v");
-        command.add(outputTarget.getOutputDirectory().toAbsolutePath().toString() + ":" + CONTAINER_IMAGE_BASE_BUILD_DIR
+        command.add(mountedDirectory.toAbsolutePath().toString() + ":" + CONTAINER_IMAGE_BASE_BUILD_DIR
                 + ":z");
         if (SystemUtils.IS_OS_LINUX) {
             if (containerRuntime.isDocker() && containerRuntime.isRootless()) {
@@ -268,15 +272,38 @@ public class JvmStartupOptimizerArchiveBuildStep {
         command.add("-w");
         command.add(containerWorkingDir);
         command.add("--rm");
+        if (platform != null) {
+            // the JVM that creates the archive has to be the one of the image, which can be for another platform
+            Collections.addAll(command, "--platform", platform);
+        }
         command.add(containerImage);
         return command;
     }
 
     /**
+     * Creates the archive of the fast-jar in {@code fastJarDirectory} with the JVM of {@code containerImage}, for a
+     * container image built from it later.
+     *
+     * @param mountedDirectory the directory holding {@code fastJarDirectory}, mounted into the container
+     * @param platform the platform of the image, such as {@code linux/amd64}
+     * @return the archive, or {@code null} if it was not created
+     */
+    public static Path createInContainer(JvmStartupOptimizerArchiveType type, Path mountedDirectory, Path fastJarDirectory,
+            String containerImage, String platform, List<String> additionalJvmArguments) {
+        JarBuildItem jar = new JarBuildItem(fastJarDirectory.resolve(FastJarFormat.QUARKUS_RUN_JAR), null,
+                fastJarDirectory.resolve(FastJarFormat.LIB), PackageConfig.JarConfig.JarType.FAST_JAR, null);
+        return switch (type) {
+            case AppCDS -> createAppCDSFromExit(jar, mountedDirectory, null, containerImage, platform, true);
+            case AOT -> createAot(jar, mountedDirectory, null, containerImage, platform, true, additionalJvmArguments);
+            case SCC -> createScc(jar, mountedDirectory, null, containerImage, platform, true, additionalJvmArguments);
+        };
+    }
+
+    /**
      * @return The path of the created app-cds.jsa file or null if the file was not created
      */
-    private Path createAppCDSFromExit(JarBuildItem jarResult,
-            OutputTargetBuildItem outputTarget, String javaBinPath, String containerImage,
+    private static Path createAppCDSFromExit(JarBuildItem jarResult,
+            Path mountedDirectory, String javaBinPath, String containerImage, String platform,
             boolean isFastJar) {
 
         ArchivePathsContainer appCDSPathsContainer = ArchivePathsContainer.appCDSFromQuarkusJar(jarResult.getPath());
@@ -294,7 +321,7 @@ public class JvmStartupOptimizerArchiveBuildStep {
 
         List<String> command;
         if (containerImage != null) {
-            List<String> dockerRunCommand = dockerRunCommands(outputTarget, containerImage,
+            List<String> dockerRunCommand = dockerRunCommands(mountedDirectory, containerImage, platform,
                     isFastJar ? CONTAINER_IMAGE_BASE_BUILD_DIR + "/" + FastJarFormat.DEFAULT_FAST_JAR_DIRECTORY_NAME
                             : CONTAINER_IMAGE_BASE_BUILD_DIR + "/" + jarResult.getPath().getFileName().toString());
             command = new ArrayList<>(dockerRunCommand.size() + 1 + javaArgs.size());
@@ -325,8 +352,8 @@ public class JvmStartupOptimizerArchiveBuildStep {
     /**
      * @return The path of the created app.aot file or null if the file was not created
      */
-    private Path createAot(JarBuildItem jarResult,
-            OutputTargetBuildItem outputTarget, String javaBinPath, String containerImage,
+    private static Path createAot(JarBuildItem jarResult,
+            Path mountedDirectory, String javaBinPath, String containerImage, String platform,
             boolean isFastJar, List<String> additionalRecordingArgs) {
         if (Runtime.version().feature() < 25) {
             throw new IllegalStateException(
@@ -334,13 +361,13 @@ public class JvmStartupOptimizerArchiveBuildStep {
         }
         ArchivePathsContainer aotPathContainers = ArchivePathsContainer.aotFromQuarkusJar(jarResult.getPath());
         return launchArchiveCreateCommand(aotPathContainers.workingDirectory, aotPathContainers.resultingFile,
-                createAotCommand(jarResult, outputTarget, javaBinPath, containerImage, isFastJar, additionalRecordingArgs,
-                        aotPathContainers));
+                createAotCommand(jarResult, mountedDirectory, javaBinPath, containerImage, platform, isFastJar,
+                        additionalRecordingArgs, aotPathContainers));
 
     }
 
-    private List<String> createAotCommand(JarBuildItem jarResult, OutputTargetBuildItem outputTarget, String javaBinPath,
-            String containerImage, boolean isFastJar, List<String> additionalRecordingArgs,
+    private static List<String> createAotCommand(JarBuildItem jarResult, Path mountedDirectory, String javaBinPath,
+            String containerImage, String platform, boolean isFastJar, List<String> additionalRecordingArgs,
             ArchivePathsContainer aotPathContainers) {
         List<String> javaArgs = new ArrayList<>();
         javaArgs.add("-XX:AOTCacheOutput=" + aotPathContainers.resultingFile.getFileName().toString());
@@ -350,7 +377,7 @@ public class JvmStartupOptimizerArchiveBuildStep {
 
         List<String> command;
         if (containerImage != null) {
-            List<String> dockerRunCommand = dockerRunCommands(outputTarget, containerImage,
+            List<String> dockerRunCommand = dockerRunCommands(mountedDirectory, containerImage, platform,
                     isFastJar ? CONTAINER_IMAGE_BASE_BUILD_DIR + "/" + FastJarFormat.DEFAULT_FAST_JAR_DIRECTORY_NAME
                             : CONTAINER_IMAGE_BASE_BUILD_DIR + "/" + jarResult.getPath().getFileName().toString());
             command = new ArrayList<>(dockerRunCommand.size() + 1 + javaArgs.size());
@@ -380,8 +407,8 @@ public class JvmStartupOptimizerArchiveBuildStep {
     /**
      * @return The path of the created app-scc directory or null if the directory was not created
      */
-    private Path createScc(JarBuildItem jarResult,
-            OutputTargetBuildItem outputTarget, String javaBinPath, String containerImage,
+    private static Path createScc(JarBuildItem jarResult,
+            Path mountedDirectory, String javaBinPath, String containerImage, String platform,
             boolean isFastJar, List<String> additionalJvmArguments) {
         ArchivePathsContainer sccPaths = ArchivePathsContainer.sccFromQuarkusJar(jarResult.getPath());
         Path workingDirectory = sccPaths.workingDirectory;
@@ -398,7 +425,7 @@ public class JvmStartupOptimizerArchiveBuildStep {
 
         List<String> command;
         if (containerImage != null) {
-            List<String> dockerRunCommand = dockerRunCommands(outputTarget, containerImage,
+            List<String> dockerRunCommand = dockerRunCommands(mountedDirectory, containerImage, platform,
                     isFastJar ? CONTAINER_IMAGE_BASE_BUILD_DIR + "/" + FastJarFormat.DEFAULT_FAST_JAR_DIRECTORY_NAME
                             : CONTAINER_IMAGE_BASE_BUILD_DIR + "/" + jarResult.getPath().getFileName().toString());
             command = new ArrayList<>(dockerRunCommand.size() + 1 + javaArgs.size());
@@ -426,7 +453,7 @@ public class JvmStartupOptimizerArchiveBuildStep {
         return launchArchiveCreateCommand(workingDirectory, sccDir, command);
     }
 
-    private Path launchArchiveCreateCommand(Path workingDirectory, Path archivePath, List<String> command) {
+    private static Path launchArchiveCreateCommand(Path workingDirectory, Path archivePath, List<String> command) {
         if (log.isDebugEnabled()) {
             log.debugf("Launching command: '%s'", String.join(" ", command));
         }

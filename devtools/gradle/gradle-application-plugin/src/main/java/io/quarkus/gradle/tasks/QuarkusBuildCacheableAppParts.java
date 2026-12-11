@@ -1,10 +1,18 @@
 package io.quarkus.gradle.tasks;
 
+import static io.quarkus.gradle.util.CustomFileSystemOperations.deleteFileIfExists;
+
 import java.io.File;
+import java.io.IOException;
+import java.io.UncheckedIOException;
+import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.stream.Stream;
 
 import javax.inject.Inject;
 
@@ -122,6 +130,12 @@ public abstract class QuarkusBuildCacheableAppParts extends QuarkusBuildTask {
             copy.from(genDir);
             copy.include("lib/modified-*");
         });
+
+        if (Files.isRegularFile(appDir.resolve(APP_CDS))) {
+            // from the augmentation output, as most of lib/ is not in this task's: its jars keep the times of their source
+            recordJarTimestamps(genDir, appDir.resolve(JAR_TIMESTAMPS));
+        }
+        deleteCopiedBuildOutputs();
     }
 
     private void fastJarBuild() {
@@ -149,5 +163,39 @@ public abstract class QuarkusBuildCacheableAppParts extends QuarkusBuildTask {
             sync.from(genDir);
             sync.exclude(outputDirectory + "/lib/**");
         });
+
+        if (Files.isRegularFile(appDir.resolve(outputDirectory).resolve(APP_CDS))) {
+            // from the augmentation output, as lib/ is not in this task's: its jars keep the times of their source
+            recordJarTimestamps(genDir.resolve(outputDirectory), appDir.resolve(JAR_TIMESTAMPS));
+        }
+        deleteCopiedBuildOutputs();
+    }
+
+    /**
+     * Records the modification times of the jars an AppCDS archive was created with, for {@code quarkusBuild} to restore.
+     */
+    private static void recordJarTimestamps(Path appDir, Path timestampsFile) {
+        try (Stream<Path> files = Files.walk(appDir)) {
+            List<String> lines = new ArrayList<>();
+            for (Path jar : files.filter(f -> f.toString().endsWith(".jar") && Files.isRegularFile(f)).sorted().toList()) {
+                String relative = appDir.relativize(jar).toString().replace(File.separatorChar, '/');
+                lines.add(relative + "=" + Files.getLastModifiedTime(jar).toMillis());
+            }
+            Files.write(timestampsFile, lines);
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
+    }
+
+    /**
+     * Deletes what the Quarkus build wrote into the outputs of quarkusBuild once it is copied, since Gradle does not
+     * store a task in the build cache when its outputs hold files another task wrote.
+     */
+    private void deleteCopiedBuildOutputs() {
+        // read-only, which Gradle's delete does not remove
+        deleteFileIfExists(fastJar().toPath().resolve("app-cds.jsa"));
+        File genDir = genBuildDir().toFile();
+        Object[] written = getLocalStateFiles().stream().filter(file -> !file.equals(genDir)).toArray();
+        getFileSystemOperations().delete(delete -> delete.delete(written));
     }
 }

@@ -34,9 +34,18 @@ public class KubernetesDeployerPrerequisite {
         // When a registry is present, we want to push the image
         // However we need to make sure we don't push to the registry when deploying to a local cluster
         // since all updates are meant to find the image from the docker daemon
-        boolean registryIsPresent = containerImage.getRegistry().isPresent() || fallbackRegistry.isPresent();
-        if (registryIsPresent && preventImplicitContainerImagePush.isEmpty()) {
+        if (implicitPush(containerImage, fallbackRegistry, preventImplicitContainerImagePush)) {
             pushRequestProducer.produce(new ContainerImagePushRequestBuildItem());
         }
+    }
+
+    /**
+     * Whether a deployment pushes the image: when it has a registry, unless the cluster is a local one.
+     */
+    static boolean implicitPush(ContainerImageInfoBuildItem containerImage,
+            Optional<FallbackContainerImageRegistryBuildItem> fallbackRegistry,
+            List<PreventImplicitContainerImagePushBuildItem> preventImplicitContainerImagePush) {
+        boolean registryIsPresent = containerImage.getRegistry().isPresent() || fallbackRegistry.isPresent();
+        return registryIsPresent && preventImplicitContainerImagePush.isEmpty();
     }
 }

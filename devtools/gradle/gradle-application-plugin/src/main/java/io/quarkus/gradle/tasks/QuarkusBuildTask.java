@@ -56,6 +56,9 @@ public abstract class QuarkusBuildTask extends QuarkusTaskWithExtensionView {
     private static final String QUARKUS_BUILD_DEP_DIR = QUARKUS_BUILD_DIR + "/dep";
     static final String QUARKUS_ARTIFACT_PROPERTIES = "quarkus-artifact.properties";
     static final String NATIVE_SOURCES = "native-sources";
+    // the modification times of the application's jars, which a restore from the build cache changes and AppCDS is bound to
+    static final String JAR_TIMESTAMPS = "jar-timestamps.properties";
+    static final String APP_CDS = "app-cds.jsa";
 
     @Internal
     public abstract Property<ForcedPropertieBuildService> getAdditionalForcedProperties();
@@ -106,6 +109,24 @@ public abstract class QuarkusBuildTask extends QuarkusTaskWithExtensionView {
     @Input
     public abstract Property<Boolean> getNativeEnabled();
 
+    /**
+     * The {@code nativeArgs} of {@code quarkusBuild}, which only a native build uses.
+     */
+    @Input
+    public Provider<Map<String, String>> getNativeArgs() {
+        return getNativeEnabled().zip(getExtensionView().getNativeArgs(),
+                (nativeEnabled, nativeArgs) -> nativeEnabled ? nativeArgs : Map.of());
+    }
+
+    /**
+     * The properties forced on the build: the {@code nativeArgs}, and those an image task forces.
+     */
+    Map<String, String> forcedProperties() {
+        Map<String, String> forced = new HashMap<>(getExtensionView().getNativeArgs().get());
+        forced.putAll(getAdditionalForcedProperties().get().getProperties());
+        return forced;
+    }
+
     @Input
     public abstract Property<Boolean> getNativeSourcesOnly();
 
@@ -126,11 +147,19 @@ public abstract class QuarkusBuildTask extends QuarkusTaskWithExtensionView {
     }
 
     boolean jarEnabled() {
-        return getJarEnabled().get();
+        return getJarEnabled().get() && !nativeBuildTask();
     }
 
     boolean nativeEnabled() {
-        return getNativeEnabled().get();
+        return getNativeEnabled().get() || nativeBuildTask();
+    }
+
+    /**
+     * Whether buildNative or testNative runs, which enable native once the task graph is known, after the configuration
+     * that {@link #getNativeEnabled()} and {@link #getJarEnabled()} come from.
+     */
+    private boolean nativeBuildTask() {
+        return getExtensionView().getNativeBuild().getOrElse(false);
     }
 
     boolean nativeSourcesOnly() {
@@ -271,6 +300,8 @@ public abstract class QuarkusBuildTask extends QuarkusTaskWithExtensionView {
         // Need to delete app-cds.jsa specially, because it's usually read-only and Gradle's delete file-system
         // operation doesn't delete "read only" files :(
         deleteFileIfExists(genDir.resolve(outputDirectory()).resolve("app-cds.jsa"));
+        // where the archive of a legacy jar or uber-jar is
+        deleteFileIfExists(genDir.resolve(APP_CDS));
         getFileSystemOperations().delete(delete -> {
             // Caching and "up-to-date" checks depend on the inputs, this 'delete()' should ensure that the up-to-date
             // checks work against "clean" outputs, considering that the outputs depend on the package-type.
@@ -297,7 +328,7 @@ public abstract class QuarkusBuildTask extends QuarkusTaskWithExtensionView {
 
         ApplicationModel appModel = resolveAppModelForBuild();
         Map<String, String> quarkusProperties = effectiveProvider()
-                .buildEffectiveConfiguration(appModel, getAdditionalForcedProperties().get().getProperties())
+                .buildEffectiveConfiguration(appModel, forcedProperties())
                 .getQuarkusValues();
 
         if (nativeEnabled()) {
@@ -359,10 +390,12 @@ public abstract class QuarkusBuildTask extends QuarkusTaskWithExtensionView {
                         copy.include("lib/**");
                         copy.include(QUARKUS_ARTIFACT_PROPERTIES);
                         copy.include(runnerJarFileName());
+                        copy.include(APP_CDS);
                     }
                     case MUTABLE_JAR, UBER_JAR -> {
                         copy.include(QUARKUS_ARTIFACT_PROPERTIES);
                         copy.include(runnerJarFileName());
+                        copy.include(APP_CDS);
                     }
                 }
             }
