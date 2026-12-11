@@ -56,6 +56,9 @@ public abstract class QuarkusBuildTask extends QuarkusTaskWithExtensionView {
     private static final String QUARKUS_BUILD_DEP_DIR = QUARKUS_BUILD_DIR + "/dep";
     static final String QUARKUS_ARTIFACT_PROPERTIES = "quarkus-artifact.properties";
     static final String NATIVE_SOURCES = "native-sources";
+    // the modification times of the application's jars, which a restore from the build cache changes and AppCDS is bound to
+    static final String JAR_TIMESTAMPS = "jar-timestamps.properties";
+    static final String APP_CDS = "app-cds.jsa";
 
     @Internal
     public abstract Property<ForcedPropertieBuildService> getAdditionalForcedProperties();
@@ -126,11 +129,19 @@ public abstract class QuarkusBuildTask extends QuarkusTaskWithExtensionView {
     }
 
     boolean jarEnabled() {
-        return getJarEnabled().get();
+        return getJarEnabled().get() && !nativeBuildTask();
     }
 
     boolean nativeEnabled() {
-        return getNativeEnabled().get();
+        return getNativeEnabled().get() || nativeBuildTask();
+    }
+
+    /**
+     * Whether buildNative or testNative runs, which enable native once the task graph is known, after the configuration
+     * that {@link #getNativeEnabled()} and {@link #getJarEnabled()} come from.
+     */
+    private boolean nativeBuildTask() {
+        return getExtensionView().getNativeBuild().getOrElse(false);
     }
 
     boolean nativeSourcesOnly() {

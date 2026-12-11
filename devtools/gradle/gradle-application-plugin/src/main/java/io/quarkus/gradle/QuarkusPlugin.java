@@ -302,6 +302,9 @@ public class QuarkusPlugin implements Plugin<Project> {
                     normalClasspath.getDeploymentConfiguration(), serviceProvider, customFs, quarkusExt);
             build.dependsOn(quarkusBuildDependencies, quarkusBuildCacheableAppParts);
             build.getApplicationParts().from(quarkusBuildCacheableAppParts, quarkusBuildDependencies);
+            // it gives the jars back the modification times their AppCDS archive was created with
+            build.getOutputs().doNotCacheIf("An AppCDS archive depends on the modification times of the jars",
+                    t -> ((QuarkusBuild) t).hasAppCdsArchive());
             build.getOutputs().doNotCacheIf(
                     "Only collects and combines the outputs of " + QUARKUS_BUILD_APP_PARTS_TASK_NAME + " and "
                             + QUARKUS_BUILD_DEP_TASK_NAME + ", see 'cacheLargeArtifacts' in the 'quarkus' Gradle extension " +
@@ -672,11 +675,12 @@ public class QuarkusPlugin implements Plugin<Project> {
         task.getPlatformInfo().configureFrom(classpath.getPlatformPropertiesConfiguration());
         task.getDeploymentClasspath().configureFrom(classpath.getDeploymentConfiguration());
         task.getCompileOnlyClasspath().configureFrom(classpath.getCompileOnlyWithoutResolvingDeployment());
-        task.dependsOn(classpath.getDeploymentConfiguration().getIncoming().getFiles().getBuildDependencies());
-        Path projectDir = project.getLayout().getProjectDirectory().getAsFile().toPath();
-        task.getDeploymentClasspathSnapshot().set(project.provider(() -> QuarkusApplicationModelTask
-                .deploymentClasspathSnapshot(classpath.getDeploymentConfiguration().getIncoming().getArtifacts(),
-                        projectDir)));
+        task.getDeploymentClasspathFiles().from(classpath.getDeploymentConfiguration());
+        File projectDir = project.getLayout().getProjectDirectory().getAsFile();
+        // evaluated when the task runs, after the artifacts were built, so the files are not configuration cache inputs
+        task.getDeploymentClasspathSnapshot().set(classpath.getDeploymentConfiguration().getIncoming().getArtifacts()
+                .getResolvedArtifacts()
+                .map(artifacts -> QuarkusApplicationModelTask.deploymentClasspathSnapshot(artifacts, projectDir.toPath())));
         task.getApplicationModel().set(project.getLayout().getBuildDirectory().file(quarkusModelFile));
         task.getApplicationModelDigest().set(project.getLayout().getBuildDirectory()
                 .file(quarkusModelFile.substring(0, quarkusModelFile.lastIndexOf('.')) + ".digest"));
