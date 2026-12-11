@@ -53,7 +53,6 @@ import io.quarkus.deployment.builditem.PreInitRunnableBuildItem;
 import io.quarkus.deployment.builditem.SystemPropertyBuildItem;
 import io.quarkus.deployment.builditem.nativeimage.NativeImageConfigBuildItem;
 import io.quarkus.deployment.builditem.nativeimage.NativeImageResourceBuildItem;
-import io.quarkus.deployment.builditem.nativeimage.NativeImageSystemPropertyBuildItem;
 import io.quarkus.deployment.builditem.nativeimage.ReflectiveClassBuildItem;
 import io.quarkus.deployment.builditem.nativeimage.ReflectiveFieldBuildItem;
 import io.quarkus.deployment.builditem.nativeimage.ReflectiveMethodBuildItem;
@@ -104,13 +103,6 @@ class NettyProcessor {
                 .forService("io.quarkus.netty.initialize-platform-dependent")
                 .atPhase(Phase.STATIC_INIT)
                 .onStart(ctx -> NettyRecorder.initializePlatformDependent());
-    }
-
-    @BuildStep
-    public NativeImageSystemPropertyBuildItem limitMem() {
-        //in native mode we limit the size of the epoll array
-        //if the array overflows the selector just moves the overflow to a map
-        return new NativeImageSystemPropertyBuildItem("sun.nio.ch.maxUpdateArraySize", "100");
     }
 
     @BuildStep
@@ -274,6 +266,7 @@ class NettyProcessor {
                 // .addRuntimeInitializedClass("io.netty.handler.ssl.JdkSslClientContext")
                 // Runtime initialize to prevent embedding SecureRandom instances in the native image
                 .addRuntimeInitializedClass("io.netty.handler.ssl.SslContext")
+                .addRuntimeInitializedClass("io.netty.handler.ssl.SslContextBuilder")
                 .addRuntimeInitializedClass("io.netty.handler.ssl.util.ThreadLocalInsecureRandom")
                 // The default channel id uses the process id, it should not be cached in the native image. This way we
                 // also respect the run-time provided value of the io.netty.processId property, io.netty.machineId
