@@ -1,14 +1,18 @@
 package io.quarkus.gradle.tasks;
 
+import static io.quarkus.gradle.util.CustomFileSystemOperations.deleteFileIfExists;
+
 import java.io.File;
 import java.nio.file.Path;
 import java.util.HashMap;
 import java.util.Map;
+import java.util.Set;
 
 import javax.inject.Inject;
 
 import org.gradle.api.tasks.CacheableTask;
 import org.gradle.api.tasks.Internal;
+import org.gradle.api.tasks.LocalState;
 import org.gradle.api.tasks.OutputDirectories;
 import org.gradle.api.tasks.TaskAction;
 
@@ -60,6 +64,19 @@ public abstract class QuarkusBuildCacheableAppParts extends QuarkusBuildTask {
         return outputs;
     }
 
+    @LocalState
+    public Set<File> getLocalStateFiles() {
+        return Set.of(
+                genBuildDir().toFile(),
+                fastJar(),
+                gradleBuildDir().resolve("lib").toFile(),
+                runnerJar(),
+                nativeRunner(),
+                nativeSources(),
+                gradleBuildDir().resolve(nativeImageSourceJarDirName()).toFile(),
+                artifactProperties());
+    }
+
     @SuppressWarnings("deprecation") // legacy JAR
     @TaskAction
     public void performQuarkusBuild() {
@@ -107,6 +124,7 @@ public abstract class QuarkusBuildCacheableAppParts extends QuarkusBuildTask {
             copy.from(genDir);
             copy.include("lib/modified-*");
         });
+        deleteCopiedBuildOutputs();
     }
 
     private void fastJarBuild() {
@@ -134,5 +152,18 @@ public abstract class QuarkusBuildCacheableAppParts extends QuarkusBuildTask {
             sync.from(genDir);
             sync.exclude(outputDirectory + "/lib/**");
         });
+        deleteCopiedBuildOutputs();
+    }
+
+    /**
+     * Deletes what the Quarkus build wrote into the outputs of quarkusBuild once it is copied, since Gradle does not
+     * store a task in the build cache when its outputs hold files another task wrote.
+     */
+    private void deleteCopiedBuildOutputs() {
+        // read-only, which Gradle's delete does not remove
+        deleteFileIfExists(fastJar().toPath().resolve("app-cds.jsa"));
+        File genDir = genBuildDir().toFile();
+        Object[] written = getLocalStateFiles().stream().filter(file -> !file.equals(genDir)).toArray();
+        getFileSystemOperations().delete(delete -> delete.delete(written));
     }
 }

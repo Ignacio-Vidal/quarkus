@@ -13,7 +13,9 @@ import java.io.UncheckedIOException;
 import java.nio.file.FileSystem;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.Collection;
+import java.util.Comparator;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
@@ -22,6 +24,7 @@ import java.util.Properties;
 import java.util.Set;
 import java.util.function.Consumer;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 import javax.inject.Inject;
 
@@ -38,6 +41,7 @@ import org.gradle.api.artifacts.result.ResolvedArtifactResult;
 import org.gradle.api.artifacts.result.ResolvedComponentResult;
 import org.gradle.api.artifacts.result.ResolvedDependencyResult;
 import org.gradle.api.artifacts.type.ArtifactTypeDefinition;
+import org.gradle.api.attributes.Attribute;
 import org.gradle.api.file.ConfigurableFileCollection;
 import org.gradle.api.file.FileCollection;
 import org.gradle.api.file.ProjectLayout;
@@ -45,14 +49,12 @@ import org.gradle.api.file.RegularFileProperty;
 import org.gradle.api.provider.ListProperty;
 import org.gradle.api.provider.MapProperty;
 import org.gradle.api.provider.Property;
+import org.gradle.api.tasks.Classpath;
 import org.gradle.api.tasks.CompileClasspath;
 import org.gradle.api.tasks.Input;
-import org.gradle.api.tasks.InputFiles;
 import org.gradle.api.tasks.Internal;
 import org.gradle.api.tasks.Nested;
 import org.gradle.api.tasks.OutputFile;
-import org.gradle.api.tasks.PathSensitive;
-import org.gradle.api.tasks.PathSensitivity;
 import org.gradle.api.tasks.TaskAction;
 import org.gradle.internal.component.external.model.ModuleComponentArtifactIdentifier;
 import org.gradle.work.DisableCachingByDefault;
@@ -67,6 +69,7 @@ import io.quarkus.bootstrap.workspace.SourceDir;
 import io.quarkus.bootstrap.workspace.WorkspaceModule;
 import io.quarkus.bootstrap.workspace.WorkspaceModuleId;
 import io.quarkus.fs.util.ZipUtils;
+import io.quarkus.gradle.tooling.ApplicationModelDigest;
 import io.quarkus.gradle.tooling.DefaultProjectDescriptor;
 import io.quarkus.gradle.tooling.ProjectDescriptor;
 import io.quarkus.gradle.tooling.ToolingUtils;
@@ -105,9 +108,14 @@ public abstract class QuarkusApplicationModelTask extends DefaultTask {
     @CompileClasspath
     public abstract ConfigurableFileCollection getOriginalClasspath();
 
-    @InputFiles
-    @PathSensitive(PathSensitivity.RELATIVE)
-    public abstract ConfigurableFileCollection getDeploymentResolvedWorkaround();
+    @Input
+    public abstract ListProperty<String> getDeploymentClasspathSnapshot();
+
+    /**
+     * The content of the deployment artifacts, which the model reads extension metadata from.
+     */
+    @Classpath
+    public abstract ConfigurableFileCollection getDeploymentClasspathFiles();
 
     @Nested
     public abstract QuarkusResolvedClasspath getPlatformConfiguration();
@@ -152,13 +160,24 @@ public abstract class QuarkusApplicationModelTask extends DefaultTask {
     @OutputFile
     public abstract RegularFileProperty getApplicationModel();
 
+    /**
+     * The {@linkplain ApplicationModelDigest digest} of the application model, which the tasks consuming the model
+     * hash instead of the model itself, since the model holds absolute paths.
+     */
+    @OutputFile
+    public abstract RegularFileProperty getApplicationModelDigest();
+
     public QuarkusApplicationModelTask() {
         getProjectBuildFile().set(getProject().getBuildFile());
     }
 
+    /**
+     * Builds the application model from a copy of the project descriptor, since without the configuration cache the
+     * module is shared with the project's other model tasks.
+     */
     @TaskAction
     public void execute() throws IOException {
-        final DefaultProjectDescriptor projectDescriptor = getProjectDescriptor().get();
+        final DefaultProjectDescriptor projectDescriptor = getProjectDescriptor().get().copy();
 
         final ResolvedDependencyBuilder appArtifact = getProjectArtifact(projectDescriptor);
 
@@ -181,6 +200,7 @@ public abstract class QuarkusApplicationModelTask extends DefaultTask {
 
         DefaultApplicationModel model = modelBuilder.build();
         ToolingUtils.serializeAppModel(model, getApplicationModel().get().getAsFile().toPath());
+        ApplicationModelDigest.write(model, getApplicationModelDigest().get().getAsFile().toPath());
     }
 
     private ResolvedDependencyBuilder getProjectArtifact(DefaultProjectDescriptor projectDescriptor) {
@@ -207,6 +227,39 @@ public abstract class QuarkusApplicationModelTask extends DefaultTask {
         }
 
         return appArtifact.setWorkspaceModule(module);
+    }
+
+    /**
+     * The source directories of the application that hold files, since the model records only the output directories
+     * that exist. Read when the task runs, so the files are not configuration cache inputs.
+     */
+    @Input
+    public List<String> getNonEmptySourceDirs() throws IOException {
+        var mainSources = getProjectDescriptor().get().getWorkspaceModule().getMainSources();
+        if (mainSources == null) {
+            return List.of();
+        }
+        final List<String> dirs = new ArrayList<>();
+        for (SourceDir src : mainSources.getSourceDirs()) {
+            addIfNotEmpty(src.getDir(), dirs);
+        }
+        for (SourceDir src : mainSources.getResourceDirs()) {
+            addIfNotEmpty(src.getDir(), dirs);
+        }
+        // sorted, so the order the source sets list their directories in does not change the input
+        dirs.sort(null);
+        return dirs;
+    }
+
+    private static void addIfNotEmpty(Path dir, List<String> dirs) throws IOException {
+        if (!Files.isDirectory(dir)) {
+            return;
+        }
+        try (Stream<Path> files = Files.walk(dir)) {
+            if (files.anyMatch(Files::isRegularFile)) {
+                dirs.add(dir.toString());
+            }
+        }
     }
 
     private static void collectDestinationDirs(Collection<SourceDir> sources, final PathList.Builder paths) {
@@ -528,6 +581,34 @@ public abstract class QuarkusApplicationModelTask extends DefaultTask {
                 .setCoords(artifactCoords)
                 .setResolvedPaths(PathList.of(file.toPath()))
                 .setFlags(allFlags);
+    }
+
+    public static List<String> deploymentClasspathSnapshot(Collection<ResolvedArtifactResult> artifacts, Path projectDir) {
+        return artifacts.stream()
+                .map(artifact -> deploymentArtifactSnapshot(artifact, projectDir))
+                .sorted()
+                .collect(toList());
+    }
+
+    private static String deploymentArtifactSnapshot(ResolvedArtifactResult artifact, Path projectDir) {
+        var attributes = artifact.getVariant().getAttributes();
+        return artifact.getId().getDisplayName() + "|" + artifact.getId().getComponentIdentifier().getDisplayName() + "|"
+                + artifact.getFile().getName() + "|"
+                + projectArtifactPath(artifact, projectDir) + "|"
+                + attributes.keySet().stream()
+                        .sorted(Comparator.comparing(Attribute::getName))
+                        .map(attribute -> attribute.getName() + "=" + attributes.getAttribute(attribute))
+                        .collect(Collectors.joining(","));
+    }
+
+    private static String projectArtifactPath(ResolvedArtifactResult artifact, Path projectDir) {
+        if (!(artifact.getId().getComponentIdentifier() instanceof ProjectComponentIdentifier)) {
+            return "";
+        }
+        return projectDir.toAbsolutePath().normalize()
+                .relativize(artifact.getFile().toPath().toAbsolutePath().normalize())
+                .toString()
+                .replace(File.separatorChar, '/');
     }
 
     public static abstract class QuarkusPlatformInfo {

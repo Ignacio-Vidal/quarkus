@@ -23,13 +23,11 @@ import org.gradle.api.artifacts.ResolvedArtifact;
 import org.gradle.api.artifacts.component.ProjectComponentIdentifier;
 import org.gradle.api.artifacts.dsl.DependencyHandler;
 import org.gradle.api.capabilities.Capability;
-import org.gradle.api.initialization.IncludedBuild;
 import org.gradle.api.internal.artifacts.DefaultModuleVersionIdentifier;
 import org.gradle.api.internal.artifacts.dependencies.DefaultExternalModuleDependency;
 import org.gradle.api.provider.ListProperty;
 import org.gradle.api.tasks.SourceSet;
 import org.gradle.api.tasks.SourceSetContainer;
-import org.gradle.internal.composite.IncludedBuildInternal;
 import org.jetbrains.annotations.Nullable;
 
 import io.quarkus.bootstrap.BootstrapConstants;
@@ -90,12 +88,12 @@ public class DependencyUtils {
         if (artifact.getId().getComponentIdentifier() instanceof ProjectComponentIdentifier) {
             ProjectComponentIdentifier componentId = (ProjectComponentIdentifier) artifact.getId().getComponentIdentifier();
 
-            projectDependency = getProjectExtensionDependencyOrNull(
-                    project,
-                    componentId.getProjectPath(),
-                    componentId.getBuild().getBuildPath());
-            if (projectDependency != null)
-                return projectDependency;
+            Project dependencyProject = ToolingUtils.findProject(project, componentId);
+            if (dependencyProject != null) {
+                // the project's jar is built from what is inspected here, and reading it at configuration time
+                // makes it an input of the configuration cache
+                return getExtensionInfoOrNull(project, dependencyProject);
+            }
         }
 
         Project localExtensionProject = ToolingUtils.findLocalProject(
@@ -188,27 +186,6 @@ public class DependencyUtils {
         }
 
         return descriptor;
-    }
-
-    @Nullable
-    public static ExtensionDependency<?> getProjectExtensionDependencyOrNull(
-            Project project,
-            String projectPath,
-            @Nullable String buildPath) {
-        Project extensionProject = project.getRootProject().findProject(projectPath);
-        if (extensionProject == null) {
-            IncludedBuild extProjIncludedBuild = ToolingUtils.includedBuild(project, buildPath);
-            if (extProjIncludedBuild instanceof IncludedBuildInternal) {
-                extensionProject = ToolingUtils
-                        .includedBuildProject((IncludedBuildInternal) extProjIncludedBuild, projectPath);
-            }
-        }
-
-        if (extensionProject != null) {
-            return getExtensionInfoOrNull(project, extensionProject);
-        }
-
-        return null;
     }
 
     private static ProjectExtensionDependency createExtensionDependency(
