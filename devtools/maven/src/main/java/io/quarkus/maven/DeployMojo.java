@@ -2,6 +2,8 @@ package io.quarkus.maven;
 
 import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 import java.util.stream.Collectors;
@@ -20,6 +22,8 @@ import io.quarkus.deployment.cmd.DeployCommandHandler;
 
 @Mojo(name = "deploy", defaultPhase = LifecyclePhase.PACKAGE, requiresDependencyResolution = ResolutionScope.COMPILE_PLUS_RUNTIME, threadSafe = true)
 public class DeployMojo extends AbstractDeploymentMojo {
+
+    private static final String DEPLOY_PACKAGE = "io.quarkus.kubernetes.deployment.";
 
     @Override
     protected boolean beforeExecute() throws MojoExecutionException {
@@ -73,5 +77,43 @@ public class DeployMojo extends AbstractDeploymentMojo {
         } finally {
 
         }
+    }
+
+    /**
+     * Deploys the application this session already built, or builds and deploys it when that output can't be used.
+     */
+    @Override
+    protected void build(CuratedApplication curatedApplication) throws Exception {
+        if (!deployFromBuildOutput()) {
+            super.build(curatedApplication);
+            return;
+        }
+        getLog().info("Deploying the application built in " + buildDirectory);
+        AugmentAction action = curatedApplication.createAugmentor(
+                DEPLOY_PACKAGE + "DeployFromOutputCustomizerProducer", Map.of());
+        action.performCustomBuild(DEPLOY_PACKAGE + "DeployFromOutputResultHandler", buildDirectory.toPath(),
+                "io.quarkus.kubernetes.spi.DeployFromOutputResultBuildItem",
+                AbstractImageMojo.FROM_OUTPUT_RESULT);
+    }
+
+    /**
+     * Whether the output this session built has the manifests and image builder of the deployment.
+     */
+    private boolean deployFromBuildOutput() {
+        if (!Boolean.TRUE.equals(mavenProject().getContextValue(APPLICATION_BUILT))) {
+            return false;
+        }
+        Deployer deployer = getDeployer();
+        // OpenShift builds its image in the cluster, from the full build
+        if (deployer == Deployer.openshift) {
+            return false;
+        }
+        // a deployer or image builder that the deployment adds was not part of that build
+        boolean hasDeployer = mavenProject().getDependencies().stream()
+                .anyMatch(d -> deployer.getExtension().equals(d.getArtifactId()));
+        Set<String> builders = ImageBuilder.getProjectBuilder(mavenProject());
+        boolean hasBuilder = imageBuilder == null || imageBuilder.isEmpty() ? !builders.isEmpty()
+                : builders.contains(imageBuilder);
+        return hasDeployer && hasBuilder;
     }
 }
