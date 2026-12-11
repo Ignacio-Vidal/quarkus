@@ -35,6 +35,9 @@ import io.quarkus.maven.dependency.ArtifactCoords;
 @Mojo(name = "build", defaultPhase = LifecyclePhase.PACKAGE, requiresDependencyResolution = ResolutionScope.COMPILE_PLUS_RUNTIME, threadSafe = true)
 public class BuildMojo extends QuarkusBootstrapMojo {
 
+    // set on the project once this session built the application, whose output later goals can then use
+    static final String APPLICATION_BUILT = "quarkus.application-built";
+
     @Component
     MavenProjectHelper projectHelper;
 
@@ -139,49 +142,7 @@ public class BuildMojo extends QuarkusBootstrapMojo {
                 getLog().warn("*****************************************************************");
             }
             try (CuratedApplication curatedApplication = bootstrapApplication()) {
-                AugmentAction action = curatedApplication.createAugmentor();
-                AugmentResult result = action.createProductionApplication();
-                analyticsProvider.sendAnalytics(
-                        TrackEventType.BUILD,
-                        curatedApplication.getApplicationModel(),
-                        result.getGraalVMInfo(),
-                        buildDirectory);
-                Artifact original = mavenProject().getArtifact();
-                if (result.getJar() != null) {
-
-                    final boolean uberJarWithSuffix = result.getJar().isUberJar()
-                            && result.getJar().getOriginalArtifact() != null
-                            && !result.getJar().getOriginalArtifact().equals(result.getJar().getPath());
-                    if (!skipOriginalJarRename && uberJarWithSuffix) {
-                        final Path standardJar = result.getJar().getOriginalArtifact();
-                        if (Files.exists(standardJar)) {
-                            final Path renamedOriginal = standardJar.getParent().toAbsolutePath()
-                                    .resolve(standardJar.getFileName() + ".original");
-                            try {
-                                IoUtils.recursiveDelete(renamedOriginal);
-                                Files.move(standardJar, renamedOriginal);
-                            } catch (IOException e) {
-                                throw new UncheckedIOException(e);
-                            }
-                            // unless we point to the renamed file the install plugin will fail
-                            original.setFile(renamedOriginal.toFile());
-                        }
-                    }
-                    if (result.getJar().isUberJar()) {
-                        if (attachRunnerAsMainArtifact || result.getJar().getClassifier().isEmpty()) {
-                            original.setFile(result.getJar().getPath().toFile());
-                        } else {
-                            projectHelper.attachArtifact(mavenProject(), result.getJar().getPath().toFile(),
-                                    result.getJar().getClassifier());
-                        }
-                        if (attachSboms) {
-                            for (var sbom : result.getJar().getSboms()) {
-                                projectHelper.attachArtifact(mavenProject(), sbom.getFormat(), sbom.getClassifier(),
-                                        sbom.getSbomFile().toFile());
-                            }
-                        }
-                    }
-                }
+                build(curatedApplication);
             } finally {
                 // Clear all the system properties set by the plugin
                 propertiesToClear.forEach(System::clearProperty);
@@ -189,6 +150,56 @@ public class BuildMojo extends QuarkusBootstrapMojo {
         } catch (Exception e) {
             throw new MojoExecutionException("Failed to build quarkus application", e);
         }
+    }
+
+    /**
+     * Builds the application, and records that this session did.
+     */
+    protected void build(CuratedApplication curatedApplication) throws Exception {
+        AugmentAction action = curatedApplication.createAugmentor();
+        AugmentResult result = action.createProductionApplication();
+        analyticsProvider.sendAnalytics(
+                TrackEventType.BUILD,
+                curatedApplication.getApplicationModel(),
+                result.getGraalVMInfo(),
+                buildDirectory);
+        Artifact original = mavenProject().getArtifact();
+        if (result.getJar() != null) {
+
+            final boolean uberJarWithSuffix = result.getJar().isUberJar()
+                    && result.getJar().getOriginalArtifact() != null
+                    && !result.getJar().getOriginalArtifact().equals(result.getJar().getPath());
+            if (!skipOriginalJarRename && uberJarWithSuffix) {
+                final Path standardJar = result.getJar().getOriginalArtifact();
+                if (Files.exists(standardJar)) {
+                    final Path renamedOriginal = standardJar.getParent().toAbsolutePath()
+                            .resolve(standardJar.getFileName() + ".original");
+                    try {
+                        IoUtils.recursiveDelete(renamedOriginal);
+                        Files.move(standardJar, renamedOriginal);
+                    } catch (IOException e) {
+                        throw new UncheckedIOException(e);
+                    }
+                    // unless we point to the renamed file the install plugin will fail
+                    original.setFile(renamedOriginal.toFile());
+                }
+            }
+            if (result.getJar().isUberJar()) {
+                if (attachRunnerAsMainArtifact || result.getJar().getClassifier().isEmpty()) {
+                    original.setFile(result.getJar().getPath().toFile());
+                } else {
+                    projectHelper.attachArtifact(mavenProject(), result.getJar().getPath().toFile(),
+                            result.getJar().getClassifier());
+                }
+                if (attachSboms) {
+                    for (var sbom : result.getJar().getSboms()) {
+                        projectHelper.attachArtifact(mavenProject(), sbom.getFormat(), sbom.getClassifier(),
+                                sbom.getSbomFile().toFile());
+                    }
+                }
+            }
+        }
+        mavenProject().setContextValue(APPLICATION_BUILT, Boolean.TRUE);
     }
 
     @Override
