@@ -118,6 +118,18 @@ public class BuildpackProcessor {
     }
 
     @BuildStep(onlyIf = { IsNormalNotRemoteDev.class, BuildpackBuild.class, NativeBuild.class })
+    public ContainerImageFromOutputResultBuildItem buildNativeFromOutput(ContainerImageConfig containerImageConfig,
+            BuildpackConfig buildpackConfig,
+            ContainerImageInfoBuildItem containerImage,
+            OutputTargetBuildItem outputTarget,
+            ContainerImageFromOutputRequestBuildItem request) {
+        log.info("Starting (local) container image build for native binary using buildpack.");
+        String targetImageName = runBuildpackBuild(buildpackConfig, containerImage, containerImageConfig, true,
+                request.isPush(), outputTarget, true /* isNative */);
+        return new ContainerImageFromOutputResultBuildItem("native-container", Map.of("container-image", targetImageName));
+    }
+
+    @BuildStep(onlyIf = { IsNormalNotRemoteDev.class, BuildpackBuild.class, NativeBuild.class })
     public void buildFromNative(ContainerImageConfig containerImageConfig, BuildpackConfig buildpackConfig,
             ContainerImageInfoBuildItem containerImage,
             NativeImageBuildItem nativeImage,
